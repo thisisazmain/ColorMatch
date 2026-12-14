@@ -82,7 +82,20 @@ class Analysis:
     contrast_spread: float = 0.0  # p95-p5, gamma space
     contrast_slope: float = 0.0  # (p75-p25) / (p95-p5) shape indicator
     mean_saturation: float = 0.0
-    mean_chroma: float = 0.0  # Lab chroma
+    mean_chroma: float = 0.0  # Lab chroma, all kept pixels
+    # Chroma among actually-colorful pixels (Lab chroma > 5, usable luma).
+    # Mean chroma over all pixels mostly measures how much of the frame
+    # is colorful (composition), not how colorful the colors are.
+    colorful_mean_chroma: float = 0.0
+    colorful_median_chroma: float = 0.0
+    colorful_p75_chroma: float = 0.0
+    skin_median_chroma: float = 0.0
+    # Chroma-weighted mean Lab cast over usable-luma pixels: captures a
+    # dominant warm/cool look even when it lives in skin-like objects.
+    global_cast_lab_ab: list[float] = field(default_factory=list)
+    # Fraction of kept pixels that are colorful non-skin midtones; how
+    # much the classic non-skin white-balance sample can be trusted.
+    midtone_colorful_fraction: float = 0.0
     hue_bins: list[dict] = field(default_factory=list)
     black_point: float = 0.0  # p1 gamma
     white_point: float = 0.0  # p99 gamma
@@ -105,12 +118,28 @@ class Analysis:
         return asdict(self)
 
 
-def _band_stats(img, lab, lum, keep, lo, hi):
+def _band_stats(img, lab, lum, keep, lo, hi, fallback=None):
     sel = keep & (lum >= lo) & (lum < hi)
     if sel.sum() < 20:
-        sel = keep
+        # Fall back to the wider sample (e.g. all kept pixels when the
+        # non-skin midtone sample is empty because the whole frame is
+        # skin-like); median/mean of an empty slice would warn and
+        # produce NaNs that poison downstream estimates.
+        sel = fallback if fallback is not None else keep
+    if not sel.any():
+        return [0.0, 0.0, 0.0], [0.0, 0.0]
     rgb = np.median(img[sel], axis=0)
-    ab = np.median(lab[sel][:, 1:3], axis=0)
+    # Chroma-weighted mean cast, not per-channel median: in a mostly
+    # neutral frame the median a*/b* is exactly [0, 0] even when the
+    # colored pixels in the band are strongly warm, which made shadow /
+    # highlight split toning (and midtone WB) blind to the reference's
+    # warmth. sqrt-chroma weighting matches global_cast_lab_ab.
+    chroma = np.hypot(lab[sel][:, 1], lab[sel][:, 2])
+    weights = np.sqrt(np.clip(chroma, 0.0, 36.0))
+    if weights.sum() > 1e-6:
+        ab = (lab[sel][:, 1:3] * weights[:, None]).sum(axis=0) / weights.sum()
+    else:
+        ab = np.median(lab[sel][:, 1:3], axis=0)
     return [float(v) for v in rgb], [float(v) for v in ab]
 
 
@@ -194,7 +223,7 @@ def analyze(
     a.shadow_rgb, a.shadow_lab_ab = _band_stats(img, lab, lum, keep, 0.0, p20)
     # Midtones exclude skin so faces do not skew white balance.
     a.midtone_rgb, a.midtone_lab_ab = _band_stats(
-        img, lab, lum, keep & ~skin, p20, p80
+        img, lab, lum, keep & ~skin, p20, p80, fallback=keep
     )
     a.highlight_rgb, a.highlight_lab_ab = _band_stats(
         img, lab, lum, keep, p80, 1.01
@@ -203,11 +232,37 @@ def analyze(
     chroma = np.hypot(lab[..., 1], lab[..., 2])
     a.mean_chroma = float(chroma[keep].mean())
     a.mean_saturation = float(hsv[..., 1][keep].mean())
+    usable = keep & (lum > 0.03) & (lum < 0.97)
+    colorful = usable & (chroma > 5.0)
+    if colorful.sum() < 20:
+        colorful = usable if usable.any() else keep
+    kept_colorful = chroma[colorful]
+    if kept_colorful.size:
+        a.colorful_mean_chroma = float(kept_colorful.mean())
+        a.colorful_median_chroma = float(np.median(kept_colorful))
+        a.colorful_p75_chroma = float(np.percentile(kept_colorful, 75))
+    # Global cast: chroma-weighted mean a*/b*. sqrt weighting lets the
+    # dominant color family speak without a few saturated pixels (a neon
+    # sign, a yellow collar) shouting over everything else.
+    cast_sel = usable if usable.any() else keep
+    weights = np.sqrt(np.clip(chroma[cast_sel], 0.0, 36.0))
+    if weights.sum() > 1e-6:
+        a.global_cast_lab_ab = [
+            float(v) for v in
+            (lab[cast_sel][:, 1:3] * weights[:, None]).sum(axis=0)
+            / weights.sum()
+        ]
+    else:
+        a.global_cast_lab_ab = list(a.midtone_lab_ab)
+    midtone = keep & (lum >= p20) & (lum < p80)
+    a.midtone_colorful_fraction = float(
+        (midtone & ~skin & (chroma > 5.0)).sum() / max(int(keep.sum()), 1))
     a.skin_fraction = float(skin[keep].mean())
     skin_kept = skin & keep
     if skin_kept.sum() >= 20:
         a.skin_median_luma_gamma = float(np.median(lum[skin_kept]))
         a.skin_median_luma_linear = float(np.median(lum_lin[skin_kept]))
+        a.skin_median_chroma = float(np.median(chroma[skin_kept]))
 
     # Per-hue bins (skin excluded).
     hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]

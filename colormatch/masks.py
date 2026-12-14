@@ -27,6 +27,28 @@ def skin_mask(img: np.ndarray) -> np.ndarray:
     return (cb >= cb_lo) & (cb <= cb_hi) & (cr >= cr_lo) & (cr <= cr_hi)
 
 
+def skin_weight(img: np.ndarray) -> np.ndarray:
+    """Soft 0..1 skin likelihood from distance to the YCbCr skin box.
+
+    A hard boolean mask would create visible steps when it modulates
+    saturation across a face gradient (exactly where 8-bit LOG footage
+    already bands). This weight is 1 inside the classic skin box and
+    falls smoothly to 0 over ~14 Cb/Cr units outside it. It depends only
+    on pixel color, not position, so the same protection is representable
+    in the exported .cube LUT.
+    """
+    r, g, b = img[..., 0] * 255.0, img[..., 1] * 255.0, img[..., 2] * 255.0
+    cb = 128.0 - 0.168736 * r - 0.331264 * g + 0.5 * b
+    cr = 128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b
+    cb_lo, cb_hi = config.SKIN_CB_RANGE
+    cr_lo, cr_hi = config.SKIN_CR_RANGE
+    d_cb = np.maximum(np.maximum(cb_lo - cb, cb - cb_hi), 0.0)
+    d_cr = np.maximum(np.maximum(cr_lo - cr, cr - cr_hi), 0.0)
+    dist = np.hypot(d_cb, d_cr)
+    t = np.clip(1.0 - dist / 14.0, 0.0, 1.0)
+    return (t * t * (3.0 - 2.0 * t)).astype(np.float32)  # smoothstep
+
+
 def exclude_rectangle_mask(
     shape: tuple[int, int],
     rect: tuple[float, float, float, float] | None,

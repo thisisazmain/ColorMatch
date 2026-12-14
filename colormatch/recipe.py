@@ -163,8 +163,8 @@ def build_recipe(
     cards.append(Card(
         node_label="02 White Balance",
         title="White Balance",
-        reference_value=f"midtone cast a* {ref.midtone_lab_ab[0]:+.1f}, b* {ref.midtone_lab_ab[1]:+.1f}",
-        clip_value=f"midtone cast a* {clip.midtone_lab_ab[0]:+.1f}, b* {clip.midtone_lab_ab[1]:+.1f}",
+        reference_value=f"overall cast a* {(ref.global_cast_lab_ab or ref.midtone_lab_ab)[0]:+.1f}, b* {(ref.global_cast_lab_ab or ref.midtone_lab_ab)[1]:+.1f}",
+        clip_value=f"overall cast a* {(clip.global_cast_lab_ab or clip.midtone_lab_ab)[0]:+.1f}, b* {(clip.global_cast_lab_ab or clip.midtone_lab_ab)[1]:+.1f}",
         delta=f"a* {da:+.1f}, b* {db:+.1f}",
         instruction=(
             f"Primaries: Temperature {temp:+.0f}, Tint {tint:+.0f} "
@@ -174,8 +174,11 @@ def build_recipe(
             f"G {gains[1]:.3f}, B {gains[2]:.3f}. Temperature/Tint units "
             "are approximate — trust your eyes and the skin tones."
         ),
-        why="White balance second, measured on midtones with skin excluded, "
-            "so faces do not skew the whole image.",
+        why="White balance second. Measured on non-skin midtones when "
+            "there are enough of them; when the reference's look lives in "
+            "warm skin-like objects (wood, tabletops) it blends in the "
+            "overall color cast instead, so warmth comes from here rather "
+            "than from destructive global saturation.",
     ))
 
     # --- 03 Contrast -----------------------------------------------------
@@ -222,7 +225,10 @@ def build_recipe(
             + " ".join(notes)
         ),
         why="Sets where black and white land, matching faded or punchy "
-            "endpoints of the reference look.",
+            "endpoints of the reference look. Lift/Gain taper by tonal "
+            "zone in the preview (Gain mostly moves highlights, Lift "
+            "mostly shadows), so matching a lower reference white point "
+            "does not drag the subject down with it.",
     ))
 
     # --- 05 Saturation ----------------------------------------------------
@@ -232,8 +238,8 @@ def build_recipe(
     cards.append(Card(
         node_label="05 Saturation",
         title="Saturation",
-        reference_value=f"mean chroma {ref.mean_chroma:.1f}",
-        clip_value=f"mean chroma {clip.mean_chroma:.1f}",
+        reference_value=f"colorful-pixel chroma {ref.colorful_mean_chroma:.1f} (whole-frame mean {ref.mean_chroma:.1f})",
+        clip_value=f"colorful-pixel chroma {clip.colorful_mean_chroma:.1f} (whole-frame mean {clip.mean_chroma:.1f})",
         delta=f"x{sat_factor:.2f}",
         instruction=(
             f"Primaries: Saturation = {resolve_sat:.0f} "
@@ -241,9 +247,17 @@ def build_recipe(
             + _direction(sat_factor - 1, "Reference is more colorful.",
                          "Reference is more muted/desaturated.",
                          "Saturation already matches.")
+            + " The preview holds skin back from the full increase; to "
+              "match it in Resolve, qualify the skin (HSL qualifier) in a "
+              "parallel node and pull Saturation down there, or simply "
+              "lower this global value if the face goes too orange. The "
+              "exported LUT already includes the skin protection."
         ),
-        why="Global saturation after contrast, because contrast changes how "
-            "saturated an image appears.",
+        why="Saturation after contrast, because contrast changes how "
+            "saturated an image appears. The value is estimated from "
+            "colorful-pixel and skin chroma, not the whole-frame average, "
+            "and capped: chasing a colorful reference's average with "
+            "global saturation posterizes 8-bit LOG skin.",
     ))
 
     # --- 06 Color Shifts ---------------------------------------------------
@@ -306,7 +320,11 @@ def build_recipe(
             "toning is seasoning, not the meal."
         ),
         why="Separate shadow/highlight color casts are a big part of film "
-            "looks (e.g. teal shadows, warm highlights).",
+            "looks (e.g. teal shadows, warm highlights). When both "
+            "images' shadows are near-black they carry no measurable "
+            "cast, so the shadow tint blends in the overall cast — that "
+            "is what warms a neutral-gray background toward an amber "
+            "reference without lifting the black point.",
     ))
 
     # --- 08 Finishing -------------------------------------------------------

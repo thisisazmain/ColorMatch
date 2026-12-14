@@ -128,7 +128,8 @@ def main() -> None:
 
         st.header("Strength")
         global_strength = st.slider("Overall strength", 0, 100, 100) / 100.0
-        skin_protection = st.toggle("Protect skin tones in color shifts", True)
+        skin_protection = st.toggle(
+            "Protect skin tones (saturation + color shifts)", True)
         step_enabled, step_strength = {}, {}
         with st.expander("Per-step controls"):
             for step in STEP_ORDER:

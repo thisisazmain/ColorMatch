@@ -87,6 +87,17 @@ TINT_UNITS_PER_LAB_UNIT = 6.0
 MAX_TEMP_DELTA = 1200.0
 MAX_TINT_DELTA = 150.0
 
+# White balance is normally measured on non-skin midtones. But when a
+# reference is dominated by warm skin-like objects (wood, clock faces,
+# tabletops — the skin mask catches them) and the clip is mostly neutral
+# background, the non-skin midtone sample is tiny and near-neutral, so the
+# reference's warmth is missed entirely and saturation ends up doing the
+# warm-look work destructively. The estimator therefore blends the
+# midtone cast with a chroma-weighted global cast, trusting the midtone
+# measurement only when both images have at least this fraction of
+# colorful non-skin midtone pixels.
+WB_CAST_RELIABILITY_FRACTION = 0.25
+
 # ---------------------------------------------------------------------------
 # Contrast
 # ---------------------------------------------------------------------------
@@ -102,7 +113,9 @@ RESOLVE_PIVOT_DEFAULT = 0.435
 # Clamp the suggested contrast slope so one odd histogram cannot suggest
 # an extreme, destructive value.
 MIN_CONTRAST_SLOPE = 0.55
-MAX_CONTRAST_SLOPE = 1.9
+# 1.65, not higher: beyond this, contrast around a low pivot posterizes
+# 8-bit LOG skin gradients into visible bands before saturation even runs.
+MAX_CONTRAST_SLOPE = 1.65
 
 # ---------------------------------------------------------------------------
 # Highlights / shadows / black & white points
@@ -125,8 +138,33 @@ HIGHLIGHT_OFFSET_PER_UNIT = 0.8
 # softened by this exponent for the same working-space reason as contrast.
 SATURATION_EXPONENT = 0.9
 RESOLVE_SATURATION_DEFAULT = 50.0
-MIN_SATURATION_FACTOR = 0.35
-MAX_SATURATION_FACTOR = 2.2
+MIN_SATURATION_FACTOR = 0.4
+# Hard cap 1.6 (Resolve Saturation ~76 after the exponent). The old 2.2
+# cap was reached whenever a colorful reference met a mostly-neutral
+# clip, and 2.2x chroma expansion on LOG-decoded 8-bit footage produces
+# posterized orange/white patches on skin. A genuinely more colorful
+# same-scene reference still recovers up to this cap; beyond it, per-hue
+# shifts and split toning should carry the look, not global saturation.
+MAX_SATURATION_FACTOR = 1.6
+# Saturation is estimated from several chroma anchors (mean, colorful-
+# pixel mean/median/p75, skin median) in log space. When they disagree
+# (composition difference: warm objects filling the reference vs neutral
+# background filling the clip), the log correction is damped toward 0,
+# like exposure. Disagreement is the weighted IQR of log ratios.
+SATURATION_AGREEMENT_TOLERANCE = 0.25
+SATURATION_DAMPING_SCALE = 0.5
+# Lab chroma grows more slowly than the RGB saturation factor that
+# produced it (a 1.45x RGB saturation raises Lab chroma only ~1.25x),
+# so the log chroma ratio is scaled up by this calibration before it
+# becomes a saturation factor. Without it, genuine saturation
+# differences are systematically under-recovered.
+SATURATION_CHROMA_CALIBRATION = 1.25
+# Fraction of a saturation *increase* held back on skin-colored pixels
+# in the preview (soft mask). Skin is where excess saturation looks
+# worst and bands first. The recipe card explains how to reproduce this
+# in Resolve with a qualifier; the LUT includes it automatically because
+# the weight depends only on pixel color.
+SKIN_SATURATION_PROTECTION = 0.65
 
 # ---------------------------------------------------------------------------
 # Per-hue color shifts (Hue vs Hue / Hue vs Sat curves)
@@ -135,11 +173,15 @@ MAX_SATURATION_FACTOR = 2.2
 # than this usually look wrong and break skin tones.
 MAX_HUE_SHIFT_DEGREES = 25.0
 # Per-hue saturation factor clamp.
-MIN_HUE_SAT_FACTOR = 0.5
-MAX_HUE_SAT_FACTOR = 1.8
+MIN_HUE_SAT_FACTOR = 0.55
+MAX_HUE_SAT_FACTOR = 1.45
 # A hue bin needs at least this fraction of pixels before we trust its
 # measurement enough to suggest a shift.
 MIN_HUE_BIN_FRACTION = 0.004
+# Hue shifts/saturation are scaled by confidence = min bin fraction /
+# this value (capped at 1). A hue occupying 0.4% of the frame is mostly
+# noise pixels; giving it a full-strength shift speckles the shadows.
+HUE_CONFIDENCE_FRACTION = 0.04
 
 # ---------------------------------------------------------------------------
 # Split toning
@@ -147,7 +189,46 @@ MIN_HUE_BIN_FRACTION = 0.004
 # RGB tint offset applied in the preview per 1.0 unit of Lab a*/b*
 # difference measured in shadows / highlights.
 SPLIT_TONE_PER_LAB_UNIT = 0.004
-MAX_SPLIT_TONE_OFFSET = 0.08
+MAX_SPLIT_TONE_OFFSET = 0.055
+# Shadow split tone blends the measured shadow cast with the global
+# cast when the shadow casts are weaker than this chroma (near-black
+# shadows carry no cast, so a warm reference over neutral-gray clip
+# shadows would otherwise measure as "no shadow tint needed"). The
+# global cast is scaled by this weight because it includes highlights.
+SPLIT_SHADOW_CAST_RELIABILITY_CHROMA = 8.0
+SPLIT_SHADOW_GLOBAL_CAST_WEIGHT = 0.7
+
+# ---------------------------------------------------------------------------
+# Residual refinement (second pass)
+# ---------------------------------------------------------------------------
+# One sequential pass systematically undershoots mismatched scenes: every
+# estimator is damped/capped for safety, and later steps partially undo
+# earlier ones, so the predicted result can sit visibly short of the
+# reference mood (too muted, not warm enough) even though each step was
+# "correct". The estimator therefore re-measures its own predicted result
+# against the reference and composes a DAMPED residual correction into
+# the same recipe values — like a colorist's second look, not a second
+# node tree. Strengths are per step (1.0 = full residual); exposure is
+# damped hardest because it is the destructive one, and its residual
+# contribution is additionally capped. All composed totals stay inside
+# the same safety caps as a first-pass estimate (split toning may reach
+# RESIDUAL_MAX_SPLIT_TONE_OFFSET in total, since the preview weights it
+# by tonal zone and highlights rarely see the full offset).
+RESIDUAL_EXPOSURE_STRENGTH = 0.5
+RESIDUAL_EXPOSURE_MAX_STOPS = 0.35
+RESIDUAL_WB_STRENGTH = 0.7
+RESIDUAL_CONTRAST_STRENGTH = 0.6
+RESIDUAL_HIGHLIGHTS_SHADOWS_STRENGTH = 0.7
+RESIDUAL_SATURATION_STRENGTH = 0.8
+# Refinement may not push total saturation past this unless the first
+# pass already justified more (a genuine same-scene difference). The
+# residual measurement is made on an already-graded image whose chroma
+# anchors can collapse (skin mask migrating onto tinted background),
+# and compounding saturation there is exactly how posterization returns.
+RESIDUAL_MAX_SATURATION_FACTOR = 1.35
+RESIDUAL_HUE_STRENGTH = 0.5
+RESIDUAL_SPLIT_TONE_STRENGTH = 0.8
+RESIDUAL_MAX_SPLIT_TONE_OFFSET = 0.08
 
 # ---------------------------------------------------------------------------
 # Finishing heuristics (grain / glow / vignette suggestions)
