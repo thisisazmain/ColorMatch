@@ -1,0 +1,381 @@
+"""Recipe cards: measured numbers -> DaVinci Resolve instructions.
+
+Pure functions, no UI code. Calibration multipliers (from the app's
+Calibration section, stored in ~/.colormatch/calibration.json) scale the
+constants in config.py; see config.py for what each constant means.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+
+import numpy as np
+
+from . import config
+from .analysis import HUE_BIN_NAMES, Analysis
+from .color import Profile
+from .pipeline import Params
+
+
+@dataclass
+class Card:
+    node_label: str
+    title: str
+    reference_value: str
+    clip_value: str
+    delta: str
+    instruction: str
+    why: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class Recipe:
+    camera_make: str
+    camera_model: str
+    profile_label: str
+    cards: list[Card] = field(default_factory=list)
+    node_tree_plan: list[str] = field(default_factory=list)
+    mask_advice: list[str] = field(default_factory=list)
+    params: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {
+            "camera_make": self.camera_make,
+            "camera_model": self.camera_model,
+            "profile": self.profile_label,
+            "cards": [c.to_dict() for c in self.cards],
+            "node_tree_plan": self.node_tree_plan,
+            "mask_advice": self.mask_advice,
+            "params": self.params,
+        }
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), indent=2)
+
+    def to_markdown(self) -> str:
+        lines = [
+            f"# ColorMatch recipe — {self.camera_make} {self.camera_model}",
+            "",
+            f"Input profile: **{self.profile_label}**  ",
+            "Output: Rec.709 / Gamma 2.4. Create the nodes in this order "
+            "in DaVinci Resolve and type in the values. This is a starting "
+            "point, not an exact match — finish by eye.",
+            "",
+        ]
+        for card in self.cards:
+            lines += [
+                f"## {card.node_label}",
+                "",
+                f"- Reference: {card.reference_value}",
+                f"- Your clip: {card.clip_value}",
+                f"- Difference: {card.delta}",
+                f"- **Do this:** {card.instruction}",
+                f"- Why: {card.why}",
+                "",
+            ]
+        lines += ["## Node tree plan", ""]
+        lines += [f"- {item}" for item in self.node_tree_plan]
+        if self.mask_advice:
+            lines += ["", "## Mask advice", ""]
+            lines += [f"- {item}" for item in self.mask_advice]
+        lines.append("")
+        return "\n".join(lines)
+
+
+def _direction(value: float, positive: str, negative: str, neutral="leave as is"):
+    if value > 0.02:
+        return positive
+    if value < -0.02:
+        return negative
+    return neutral
+
+
+def build_recipe(
+    ref: Analysis,
+    clip: Analysis,
+    params: Params,
+    profile: Profile,
+    camera_make: str,
+    camera_model: str,
+    mask_advice: list[str] | None = None,
+    calibration: dict[str, float] | None = None,
+) -> Recipe:
+    cal = calibration or {}
+
+    def const(name: str) -> float:
+        return getattr(config, name) * float(cal.get(name, 1.0))
+
+    cards: list[Card] = []
+
+    # --- 00 CST In -------------------------------------------------------
+    cards.append(Card(
+        node_label="00 CST In",
+        title="Color Space Transform (input)",
+        reference_value="—",
+        clip_value=f"{profile.resolve_input_color_space} / {profile.resolve_input_gamma}",
+        delta="—",
+        instruction=(
+            "Add a Color Space Transform effect to this node. Set Input "
+            f"Color Space = {profile.resolve_input_color_space}, Input "
+            f"Gamma = {profile.resolve_input_gamma}, Output Color Space = "
+            "DaVinci Wide Gamut, Output Gamma = DaVinci Intermediate. "
+            "Leave tone/gamut mapping at their defaults to start."
+        ),
+        why="This converts your camera footage into Resolve's wide working "
+            "space so every grading node after it behaves consistently.",
+    ))
+
+    # --- 01 Exposure -----------------------------------------------------
+    stops = params.exposure_stops
+    cards.append(Card(
+        node_label="01 Exposure",
+        title="Exposure",
+        reference_value=f"median luma {ref.median_luma_gamma:.3f}",
+        clip_value=f"median luma {clip.median_luma_gamma:.3f}",
+        delta=f"{stops:+.2f} stops",
+        instruction=(
+            f"Primaries: adjust exposure by {stops:+.2f} stops. Practical "
+            f"way: set the Gain wheel multiplier to about {2 ** stops:.2f}x "
+            f"(or Offset by roughly {stops * 0.1:+.3f}). "
+            + _direction(stops, "Your clip needs to be brighter.",
+                         "Your clip needs to be darker.",
+                         "Exposure already matches; leave it.")
+        ),
+        why="Exposure first: matching overall brightness makes every later "
+            "judgment (contrast, color) reliable.",
+    ))
+
+    # --- 02 White Balance ------------------------------------------------
+    da, db = params.wb_delta_ab
+    temp = float(np.clip(db * const("TEMP_UNITS_PER_LAB_UNIT"),
+                         -config.MAX_TEMP_DELTA, config.MAX_TEMP_DELTA))
+    tint = float(np.clip(da * const("TINT_UNITS_PER_LAB_UNIT"),
+                         -config.MAX_TINT_DELTA, config.MAX_TINT_DELTA))
+    gains = params.wb_gains
+    cards.append(Card(
+        node_label="02 White Balance",
+        title="White Balance",
+        reference_value=f"midtone cast a* {ref.midtone_lab_ab[0]:+.1f}, b* {ref.midtone_lab_ab[1]:+.1f}",
+        clip_value=f"midtone cast a* {clip.midtone_lab_ab[0]:+.1f}, b* {clip.midtone_lab_ab[1]:+.1f}",
+        delta=f"a* {da:+.1f}, b* {db:+.1f}",
+        instruction=(
+            f"Primaries: Temperature {temp:+.0f}, Tint {tint:+.0f} "
+            f"({_direction(db, 'warmer', 'cooler')}, "
+            f"{_direction(da, 'more magenta', 'more green')}). "
+            f"Equivalent Gain RGB direction: R {gains[0]:.3f}, "
+            f"G {gains[1]:.3f}, B {gains[2]:.3f}. Temperature/Tint units "
+            "are approximate — trust your eyes and the skin tones."
+        ),
+        why="White balance second, measured on midtones with skin excluded, "
+            "so faces do not skew the whole image.",
+    ))
+
+    # --- 03 Contrast -----------------------------------------------------
+    slope = params.contrast_slope
+    resolve_contrast = slope ** const("CONTRAST_EXPONENT")
+    cards.append(Card(
+        node_label="03 Contrast",
+        title="Contrast",
+        reference_value=f"spread (p95-p5) {ref.contrast_spread:.3f}",
+        clip_value=f"spread (p95-p5) {clip.contrast_spread:.3f}",
+        delta=f"slope x{slope:.2f}",
+        instruction=(
+            f"Primaries: Contrast = {resolve_contrast:.3f} "
+            f"(default {config.RESOLVE_CONTRAST_DEFAULT:.3f}), "
+            f"Pivot = {params.contrast_pivot:.3f}. "
+            + _direction(slope - 1, "More contrast than your clip has now.",
+                         "Less contrast — the reference is softer/flatter.",
+                         "Contrast already matches.")
+        ),
+        why="Contrast shapes the whole tonal curve around the pivot; do it "
+            "before fine highlight/shadow work.",
+    ))
+
+    # --- 04 Highlights / Shadows -----------------------------------------
+    lift = params.black_offset * config.LIFT_PER_BLACK_POINT_UNIT
+    gain_off = (params.white_gain - 1.0) * config.GAIN_PER_WHITE_POINT_UNIT
+    notes = []
+    if ref.faded_blacks:
+        notes.append("Reference has faded/lifted blacks — do not crush yours to pure black.")
+    if clip.clipped_highlights:
+        notes.append("Your clip has clipped highlights; no grade can recover detail there, only roll them off.")
+    cards.append(Card(
+        node_label="04 Highlights / Shadows",
+        title="Highlights, shadows, black & white points",
+        reference_value=f"black {ref.black_point:.3f}, white {ref.white_point:.3f}",
+        clip_value=f"black {clip.black_point:.3f}, white {clip.white_point:.3f}",
+        delta=f"black {params.black_offset:+.3f}, white x{params.white_gain:.2f}",
+        instruction=(
+            f"Lift wheel offset about {lift:+.3f} (all channels), "
+            f"Gain wheel offset about {gain_off:+.3f}, "
+            f"Shadows {params.shadow_offset * 100:+.0f}, "
+            f"Highlights {params.highlight_offset * 100:+.0f} "
+            "(Primaries shadow/highlight sliders, approximate). "
+            + " ".join(notes)
+        ),
+        why="Sets where black and white land, matching faded or punchy "
+            "endpoints of the reference look.",
+    ))
+
+    # --- 05 Saturation ----------------------------------------------------
+    sat_factor = params.saturation_factor
+    resolve_sat = config.RESOLVE_SATURATION_DEFAULT * (
+        sat_factor ** const("SATURATION_EXPONENT"))
+    cards.append(Card(
+        node_label="05 Saturation",
+        title="Saturation",
+        reference_value=f"mean chroma {ref.mean_chroma:.1f}",
+        clip_value=f"mean chroma {clip.mean_chroma:.1f}",
+        delta=f"x{sat_factor:.2f}",
+        instruction=(
+            f"Primaries: Saturation = {resolve_sat:.0f} "
+            f"(default {config.RESOLVE_SATURATION_DEFAULT:.0f}). "
+            + _direction(sat_factor - 1, "Reference is more colorful.",
+                         "Reference is more muted/desaturated.",
+                         "Saturation already matches.")
+        ),
+        why="Global saturation after contrast, because contrast changes how "
+            "saturated an image appears.",
+    ))
+
+    # --- 06 Color Shifts ---------------------------------------------------
+    shift_lines = []
+    for i, (shift, satf) in enumerate(
+            zip(params.hue_shifts, params.hue_sat_factors)):
+        if abs(shift) >= 2.0 or abs(satf - 1.0) >= 0.08:
+            shift_lines.append(
+                f"{HUE_BIN_NAMES[i]}: Hue vs Hue {shift:+.0f} degrees, "
+                f"Hue vs Sat x{satf:.2f}"
+            )
+    cards.append(Card(
+        node_label="06 Color Shifts",
+        title="Per-hue color shifts",
+        reference_value="per-hue chroma/hue measured (12 ranges)",
+        clip_value="per-hue chroma/hue measured (12 ranges)",
+        delta=f"{len(shift_lines)} hue range(s) need a shift",
+        instruction=(
+            "Curves: " + ("; ".join(shift_lines) if shift_lines else
+                          "no strong per-hue shifts measured; leave curves flat.")
+            + " Skin was protected in the measurement; still check faces "
+              "after applying, and use a qualifier/mask if skin moves."
+        ),
+        why="This is where looks like 'greens toward teal' or 'warm skin, "
+            "cool shadows' are built.",
+    ))
+
+    # --- 07 Split Toning ---------------------------------------------------
+    def tint_words(tint_rgb):
+        r, g, b = tint_rgb
+        parts = []
+        if r > 0.01:
+            parts.append("warmer/red")
+        if b > 0.01:
+            parts.append("cooler/blue")
+        if g > 0.01:
+            parts.append("greener")
+        if r < -0.01 and b < -0.01:
+            parts.append("more magenta")
+        return ", ".join(parts) if parts else "nearly neutral"
+
+    cards.append(Card(
+        node_label="07 Split Toning",
+        title="Split toning",
+        reference_value=(
+            f"shadow cast a* {ref.shadow_lab_ab[0]:+.1f} b* {ref.shadow_lab_ab[1]:+.1f}; "
+            f"highlight cast a* {ref.highlight_lab_ab[0]:+.1f} b* {ref.highlight_lab_ab[1]:+.1f}"),
+        clip_value=(
+            f"shadow cast a* {clip.shadow_lab_ab[0]:+.1f} b* {clip.shadow_lab_ab[1]:+.1f}; "
+            f"highlight cast a* {clip.highlight_lab_ab[0]:+.1f} b* {clip.highlight_lab_ab[1]:+.1f}"),
+        delta=f"shadows {tint_words(params.split_shadow_tint)}; "
+              f"highlights {tint_words(params.split_highlight_tint)}",
+        instruction=(
+            "Use the Lift wheel for shadow tint and the Gain wheel for "
+            f"highlight tint. Shadow RGB offset about "
+            f"({params.split_shadow_tint[0]:+.3f}, {params.split_shadow_tint[1]:+.3f}, "
+            f"{params.split_shadow_tint[2]:+.3f}); highlight RGB offset about "
+            f"({params.split_highlight_tint[0]:+.3f}, {params.split_highlight_tint[1]:+.3f}, "
+            f"{params.split_highlight_tint[2]:+.3f}). Small moves; split "
+            "toning is seasoning, not the meal."
+        ),
+        why="Separate shadow/highlight color casts are a big part of film "
+            "looks (e.g. teal shadows, warm highlights).",
+    ))
+
+    # --- 08 Finishing -------------------------------------------------------
+    fin = params.finishing
+    suggestions = []
+    if fin.get("grain"):
+        suggestions.append("add film grain (Effects > Resolve FX > Film Grain, "
+                           "or a grain overlay) in a parallel node")
+    if fin.get("glow"):
+        suggestions.append("add a gentle glow/bloom (Effects > Resolve FX > "
+                           "Glow) in a parallel node, mixed low")
+    if fin.get("vignette"):
+        suggestions.append("add a vignette (Color page vignette tool or a "
+                           "power window) in a parallel node")
+    cards.append(Card(
+        node_label="08 Finishing (parallel, optional)",
+        title="Finishing suggestions",
+        reference_value=(
+            f"grain {fin.get('ref_grain', 0):.3f}, glow {fin.get('ref_glow', 0):.3f}, "
+            f"edge/center {fin.get('ref_vignette_ratio', 1):.2f}"),
+        clip_value=(
+            f"grain {fin.get('clip_grain', 0):.3f}, glow {fin.get('clip_glow', 0):.3f}, "
+            f"edge/center {fin.get('clip_vignette_ratio', 1):.2f}"),
+        delta="; ".join(suggestions) if suggestions else "no strong finishing differences detected",
+        instruction=(
+            ("In a parallel node: " + "; ".join(suggestions) + ". "
+             "Use the parallel mixer's key/output gain to dial the amount.")
+            if suggestions else
+            "No grain/glow/vignette difference was confidently detected. "
+            "Add finishing by eye if the reference clearly has it."
+        ),
+        why="Finishing sits in a parallel node so it can be mixed or "
+            "removed without disturbing the grade underneath.",
+    ))
+
+    # --- 99 CST Out ----------------------------------------------------------
+    cards.append(Card(
+        node_label="99 CST Out",
+        title="Color Space Transform (output)",
+        reference_value="Rec.709 / Gamma 2.4",
+        clip_value="DaVinci Wide Gamut / DaVinci Intermediate (working space)",
+        delta="—",
+        instruction=(
+            "Add a Color Space Transform effect to this last node. Set "
+            "Input Color Space = DaVinci Wide Gamut, Input Gamma = "
+            "DaVinci Intermediate, Output Color Space = Rec.709, Output "
+            "Gamma = Gamma 2.4. Tone Mapping Method = DaVinci and Gamut "
+            "Mapping Method = Saturation Compression are good starting "
+            "points; adjust if highlights clip harshly."
+        ),
+        why="Converts the wide working space back to your Rec.709 Gamma 2.4 "
+            "delivery space. Nothing should come after this node except "
+            "delivery-safe finishing.",
+    ))
+
+    node_tree = [
+        "Serial chain: 00 CST In -> 01 Exposure -> 02 White Balance -> "
+        "03 Contrast -> 04 Highlights/Shadows -> 05 Saturation -> "
+        "06 Color Shifts -> 07 Split Toning -> 99 CST Out.",
+        "Parallel node: 08 Finishing (grain/glow/vignette) branches from "
+        "after 07 Split Toning and mixes back before 99 CST Out.",
+        "Label each node exactly as the card title so future-you can read "
+        "the tree. Disable nodes one at a time to check each step's effect.",
+        "Masks/power windows are yours to add (ColorMatch cannot create "
+        "them in free Resolve); see mask advice below.",
+    ]
+
+    return Recipe(
+        camera_make=camera_make,
+        camera_model=camera_model,
+        profile_label=profile.label,
+        cards=cards,
+        node_tree_plan=node_tree,
+        mask_advice=mask_advice or [],
+        params=params.to_dict(),
+    )

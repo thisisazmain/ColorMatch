@@ -1,2 +1,194 @@
 # ColorMatch
-A application to match the reference color from just an image. 
+
+A application to match the reference color from just an image.
+
+ColorMatch is a local Mac tool that helps you match the look of a reference
+image (film still, movie/social-media screenshot, Pinterest photo) to your
+own video clip, **step by step, one DaVinci Resolve node at a time**. It
+measures both images and gives you a recipe: one card per node with exact
+values and a one-line "why", a predicted preview, scopes, and a re-check
+loop for after you grade.
+
+It works with the **free** version of DaVinci Resolve because it never tries
+to control Resolve. You create the nodes by hand and type in the values;
+ColorMatch does the measuring and calculating. Think of it as a fast,
+explainable starting point that does most of the match, leaving you the
+final 10–15% (masks and finishing) by eye.
+
+Everything runs on your Mac. No accounts, no uploads, no telemetry.
+
+---
+
+## Quick start (M1 MacBook Pro)
+
+### 1. Get the code
+
+In VS Code: **Source Control → Clone Repository**, paste
+`https://github.com/thisisazmain/ColorMatch`, and open the cloned folder.
+(Or on GitHub, use **Code → Download ZIP**, unzip it, and open that folder.)
+
+### 2. Install the two prerequisites (one time)
+
+Open **Terminal** (press `Cmd+Space`, type `Terminal`, press Enter) and type
+these commands one at a time:
+
+```bash
+brew install python@3.12
+brew install ffmpeg
+```
+
+If Terminal says `brew: command not found`, install Homebrew first from
+https://brew.sh (copy the one command on that page into Terminal), then run
+the two commands above.
+
+### 3. Run ColorMatch
+
+In Terminal, go into the ColorMatch folder and start it. If you cloned it
+into your home folder, that is:
+
+```bash
+cd ~/ColorMatch
+./run.sh
+```
+
+(If the folder is somewhere else, type `cd `, then drag the ColorMatch
+folder into the Terminal window, press Enter, then type `./run.sh`.)
+
+The first run creates a `.venv` folder and installs Python packages — this
+takes a few minutes and needs internet **this one time**. After that,
+ColorMatch runs fully offline. Your browser should open automatically; if
+it does not, open http://localhost:8501 in your browser.
+
+To stop ColorMatch, press `Ctrl+C` in the Terminal window. To start it again
+later, just run `./run.sh` again.
+
+### 4. Run the tests (optional, to check everything works)
+
+```bash
+cd ~/ColorMatch
+.venv/bin/python -m pytest -q
+```
+
+You should see all tests pass. If anything fails, copy the error text and
+send it back with a note about what you clicked.
+
+---
+
+## How to use it
+
+1. **Tell it your camera** (left sidebar): make, model, and the profile
+   this clip was shot in — Sony S-Log2 / S-Gamut, Sony S-Log3 /
+   S-Gamut3.Cine, Sony S-Log3 / S-Gamut3, iPhone normal, Android/other
+   Rec.709, or "already converted to Rec.709" if your still was exported
+   after a CST in Resolve. Nothing is fixed; your last choice is remembered.
+2. **Upload the reference image** and your **unedited** clip — either a
+   still frame, or the MP4/MOV file and pick a frame with the slider.
+3. **Check the preview.** Adjust overall/per-step strength if the predicted
+   result looks too strong or too weak. Use the wipe slider and scopes.
+4. **Apply the recipe in Resolve.** Create serial nodes in this order and
+   label them: `00 CST In` → `01 Exposure` → `02 White Balance` →
+   `03 Contrast` → `04 Highlights / Shadows` → `05 Saturation` →
+   `06 Color Shifts` → `07 Split Toning` → `99 CST Out`.
+   - `00 CST In`: Color Space Transform, Input = your camera gamut/gamma
+     (the card shows the exact values), Output = DaVinci Wide Gamut /
+     DaVinci Intermediate.
+   - Grading nodes: type in the values from each card.
+   - `99 CST Out`: Color Space Transform, Input = DaVinci Wide Gamut /
+     DaVinci Intermediate, Output = Rec.709 / Gamma 2.4.
+   - Optional `08 Finishing` (grain/glow/vignette) as a **parallel** node.
+   - Add your own masks/power windows where the mask advice suggests.
+5. **Re-check.** Export one graded still from Resolve, upload it in the
+   Re-check section, and follow the remaining-difference advice.
+6. **Export** the recipe as Markdown/JSON notes, or a `.cube` LUT for a
+   quick one-node version of the look (see below). Save presets for your
+   usual camera/profile combinations.
+
+### Using the LUT instead of the recipe
+
+The exported `.cube` LUT works in Rec.709 Gamma 2.4 space, so in Resolve
+apply it in a node **after** `99 CST Out` (keep the two CST nodes). To make
+Resolve see the LUT file: in Resolve, open **Settings (gear icon) → Color
+Management → Open LUT Folder** (or right-click the LUTs panel → Open File
+Location), copy `colormatch.cube` into that folder, then right-click the
+LUTs panel and choose **Refresh**. The LUT then appears in the LUTs list;
+drag it onto a node after CST Out. The recipe is still recommended for
+real work because each step stays editable; the LUT is a fast shortcut.
+
+---
+
+## Honest limitations
+
+- **It cannot create nodes for you.** External scripting is Studio-only in
+  Resolve, and even then the API cannot create nodes or masks. You create
+  nodes and masks by hand; ColorMatch tells you exactly what to set.
+- **It is not an exact match.** A single reference image of a different
+  scene, usually compressed 8-bit, cannot determine a perfect grade. It
+  measures the look (brightness, contrast, cast, saturation, per-hue color,
+  split tone) and pushes your clip toward it.
+- **Resolve control values are approximate.** Temperature, Tint, Contrast
+  and friends do not map 1:1 to physical units. All conversion constants
+  live in `colormatch/config.py` (heavily commented) and can be calibrated
+  — see below.
+- **8-bit S-Log footage** (like the ZV-E10) bands and gets noisy when
+  pushed hard. If a recipe suggests extreme moves, lower the strength.
+- iPhone/Android "normal" footage is treated as Rec.709-like. HDR phone
+  footage (HLG/Dolby Vision) is not specially handled in v1.
+- Input stills/frames are treated as full-range signals, which matches
+  ffmpeg frame extraction and stills exported from Resolve.
+
+## Calibration (making the numbers match your Resolve)
+
+If a step consistently over- or under-shoots in Resolve compared with the
+preview, open the **Calibration** section at the bottom of the app and move
+that step's multiplier (1.0 = default; lower = gentler suggestions). Saved
+values live in `~/.colormatch/calibration.json` on your Mac. To change the
+defaults in code, edit `colormatch/config.py` — every constant is commented
+with which direction to move it.
+
+## Troubleshooting
+
+- **`./run.sh: Permission denied`** — type `chmod +x run.sh` once, then
+  `./run.sh` again.
+- **"Python 3.10 or newer was not found"** — run `brew install python@3.12`,
+  then `./run.sh` again.
+- **Video upload says ffmpeg was not found** — run `brew install ffmpeg`,
+  restart ColorMatch. Still images work without ffmpeg.
+- **Browser did not open** — open http://localhost:8501 manually. If that
+  page is blank, check the Terminal window for errors and send them back.
+- **The preview looks wrong / double-converted** — check the profile
+  selector. A raw S-Log frame needs its S-Log profile selected; a still
+  exported after CST in Resolve needs "Already converted to Rec.709".
+  ColorMatch warns when the frame and the selected profile disagree.
+- **Port already in use** — another copy of ColorMatch is still running.
+  Press `Ctrl+C` in its Terminal window, or just use the already-open tab.
+
+## Project structure
+
+```
+ColorMatch/
+  run.sh                  one-command launcher
+  requirements.txt
+  README.md               this file
+  ColorMatch_Brief.md     original brief
+  SPEC.md                 finalized v1 specification
+  app.py                  Streamlit UI (only file with UI code)
+  colormatch/
+    config.py             calibration constants (commented)
+    color.py              S-Log2/S-Log3/Rec.709 profile conversion
+    io.py                 image loading, ffmpeg frame extraction
+    analysis.py           look measurements
+    pipeline.py           adjustment estimation + preview forward model
+    recipe.py             Resolve node recipe cards
+    masks.py              skin mask, exclude rectangle, mask advice
+    scopes.py             histogram / waveform / vectorscope
+    lut.py                .cube LUT export
+    recheck.py            graded-still comparison advice
+  tests/                  synthetic-image and conversion tests
+  samples/                your test files (git-ignored)
+  drx/inspect_drx.py      phase 2 helper (inspect only, no writer)
+```
+
+The engine (`colormatch/`) is pure functions with no UI code, so a native
+Mac UI could replace Streamlit later. Phase 2 (`.drx` grade files that
+could create labeled nodes automatically) is intentionally not built yet:
+it needs a real sample file and testing against free Resolve first.
