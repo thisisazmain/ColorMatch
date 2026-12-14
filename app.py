@@ -77,6 +77,7 @@ def cached_video_frame(data: bytes, when: float, suffix: str) -> np.ndarray:
 def main() -> None:
     st.set_page_config(page_title="ColorMatch", layout="wide")
     st.title("🎨 ColorMatch")
+    st.caption("Version 1.3 — skin-safe saturation + stronger reference match")
     st.caption(
         "Match a reference look to your clip, one DaVinci Resolve node at a "
         "time. This is a fast, explainable starting point — not an exact "
