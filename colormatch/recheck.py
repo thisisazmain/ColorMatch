@@ -5,9 +5,8 @@ Pure functions, no UI code.
 
 from __future__ import annotations
 
-import math
-
 from .analysis import Analysis
+from .pipeline import estimate_exposure_stops
 
 
 def recheck_advice(ref: Analysis, graded: Analysis) -> list[str]:
@@ -15,7 +14,9 @@ def recheck_advice(ref: Analysis, graded: Analysis) -> list[str]:
     advice: list[str] = []
 
     if graded.median_luma_linear > 1e-6 and ref.median_luma_linear > 1e-6:
-        stops = math.log2(ref.median_luma_linear / graded.median_luma_linear)
+        # Same robust multi-anchor estimate as the main pipeline, so a
+        # composition difference is not reported as an exposure error.
+        stops = estimate_exposure_stops(ref, graded)
         if abs(stops) >= 0.08:
             direction = "brighter" if stops > 0 else "darker"
             advice.append(

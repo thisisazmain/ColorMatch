@@ -231,12 +231,17 @@ def main() -> None:
             "or S-Log3, select that profile on the left — otherwise the "
             "match will be wrong."
         )
-    if profile.is_log and not raw_analysis.looks_like_log:
+    # Only warn on strong evidence the frame is already Rec.709. A dark,
+    # flat S-Log frame does not look like textbook LOG (blacks are not
+    # lifted, highlights are compressed), and warning on that alone
+    # false-alarmed on genuine dark LOG footage.
+    if profile.is_log and raw_analysis.strong_rec709_evidence:
         st.warning(
             f"You selected a LOG profile ({profile.label}) but this frame "
-            "does not look like LOG. If this still was already converted "
-            "(e.g. exported after a CST in Resolve), select 'Already "
-            "converted to Rec.709' so it is not converted twice."
+            "looks already converted to Rec.709 (wide contrast, strong "
+            "color, near-white highlights). If this still was already "
+            "converted (e.g. exported after a CST in Resolve), select "
+            "'Already converted to Rec.709' so it is not converted twice."
         )
 
     params = estimate_params_sequential(

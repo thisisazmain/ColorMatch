@@ -30,6 +30,28 @@ All constants below are starting points chosen to be sane, not gospel.
 # exposure alone, and pushing further destroys highlights/shadows.
 MAX_EXPOSURE_STOPS = 3.0
 
+# Exposure is estimated from several tonal anchors (luma percentiles and,
+# when reliable, median skin luma), not the median alone. When the anchors
+# AGREE, the clip really is brighter/darker than the reference and the full
+# correction is applied. When they DISAGREE, the two scenes are composed
+# differently (e.g. a bright city reference vs a mostly-black portrait), so
+# the median ratio mostly measures composition, not exposure — applying it
+# in full blows out faces and amplifies noise. Disagreement (the weighted
+# interquartile range of the anchor estimates, in stops) beyond
+# EXPOSURE_AGREEMENT_TOLERANCE therefore damps the correction:
+#   damping = 1 / (1 + (disagreement - tolerance) / EXPOSURE_DAMPING_SCALE)
+# Raising EXPOSURE_DAMPING_SCALE makes mismatched scenes get stronger
+# exposure corrections; lowering it makes them gentler.
+EXPOSURE_AGREEMENT_TOLERANCE = 0.35
+EXPOSURE_DAMPING_SCALE = 0.75
+# A positive correction may not push skin or the p95 highlight anchor more
+# than this many stops past where the reference has them. Protects faces
+# and highlights even when the overall scene looks much darker.
+EXPOSURE_ANCHOR_HEADROOM_STOPS = 0.75
+# Skin anchor is trusted only when both images have at least this fraction
+# of skin-mask pixels.
+EXPOSURE_MIN_SKIN_FRACTION = 0.01
+
 # Resolve exposure guidance: we suggest using the Primaries "Gain" wheel /
 # Offset and express the change in stops plus a gain multiplier
 # (multiplier = 2 ** stops). No constant needed; stops are physical.
@@ -148,7 +170,7 @@ ANALYSIS_MAX_DIM = 960
 # Preview images are downscaled to at most this longest side.
 PREVIEW_MAX_DIM = 1280
 # Luma percentiles reported for every image.
-PERCENTILES = (1, 5, 25, 50, 75, 95, 99)
+PERCENTILES = (1, 5, 25, 50, 75, 90, 95, 99)
 
 # Skin-tone detection in YCbCr (classic range, 0-255 scale). Skin pixels are
 # excluded from white-balance and hue statistics so a face does not skew the
@@ -160,9 +182,23 @@ SKIN_CR_RANGE = (133, 173)
 # spread (p95-p5) is below this AND its black point (p5) is lifted above
 # LOG_BLACK_LIFT AND mean saturation is low. Used only to warn about a
 # likely profile mismatch; never to change data silently.
+# LOG_BLACK_LIFT is deliberately modest: S-Log3 black sits near 0.093 in
+# full range, but a dark/underexposed scene, limited-range expansion, or a
+# screenshot's black surround can pull p5 well below that, so requiring
+# strongly lifted blacks false-warns on genuine dark LOG frames.
 LOG_MAX_SPREAD = 0.38
-LOG_BLACK_LIFT = 0.07
+LOG_BLACK_LIFT = 0.045
 LOG_MAX_SATURATION = 0.22
+
+# The opposite warning ("you selected LOG but this looks already converted
+# to Rec.709") fires ONLY on strong positive evidence of a display-ready
+# image: wide tonal spread with real saturation, or near-white highlights
+# over true blacks. A dark, flat, desaturated frame is ambiguous — it
+# could be underexposed LOG or a dark Rec.709 shot — so it must NOT warn.
+REC709_STRONG_SPREAD = 0.55
+REC709_STRONG_SATURATION = 0.30
+REC709_STRONG_HIGHLIGHT = 0.88
+REC709_STRONG_BLACK = 0.03
 
 # ---------------------------------------------------------------------------
 # LUT export

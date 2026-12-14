@@ -71,16 +71,80 @@ def _angle_diff(a: float, b: float) -> float:
     return (a - b + 180.0) % 360.0 - 180.0
 
 
+def _weighted_quantile(values: list[float], weights: list[float],
+                       q: float) -> float:
+    order = np.argsort(values)
+    v = np.asarray(values, dtype=np.float64)[order]
+    w = np.asarray(weights, dtype=np.float64)[order]
+    cumulative = np.cumsum(w) - 0.5 * w
+    cumulative /= cumulative[-1] + 0.5 * w[-1]
+    return float(np.interp(q, cumulative, v))
+
+
+def estimate_exposure_stops(ref: Analysis, clip: Analysis) -> float:
+    """Robust exposure estimate, in stops, moving `clip` toward `ref`.
+
+    Several tonal anchors each imply an exposure correction: luma
+    percentiles (p25/p50/p75/p90/p95, linear light) and median skin luma
+    when both images have enough skin. If the clip truly is the same kind
+    of scene exposed differently, every anchor implies about the same
+    correction and it is applied in full. If the anchors disagree widely,
+    the scenes are composed differently (bright city reference vs
+    mostly-black portrait) and the median ratio mostly measures that
+    composition difference — applying it in full destroys the face — so
+    the correction is damped in proportion to the disagreement. Skin and
+    highlight anchors additionally cap how far a positive correction may
+    push them past the reference.
+    """
+    candidates: list[tuple[float, float, str]] = []  # (stops, weight, label)
+    for pct, weight in ((25, 1.0), (50, 2.0), (75, 1.0), (90, 0.5),
+                        (95, 0.5)):
+        ref_lin = ref.percentiles_linear.get(f"p{pct}", 0.0)
+        clip_lin = clip.percentiles_linear.get(f"p{pct}", 0.0)
+        if ref_lin > 1e-5 and clip_lin > 1e-5:
+            candidates.append(
+                (math.log2(ref_lin / clip_lin), weight, f"p{pct}"))
+    skin_stops = None
+    if (ref.skin_fraction >= config.EXPOSURE_MIN_SKIN_FRACTION
+            and clip.skin_fraction >= config.EXPOSURE_MIN_SKIN_FRACTION
+            and ref.skin_median_luma_linear > 1e-5
+            and clip.skin_median_luma_linear > 1e-5):
+        skin_stops = math.log2(
+            ref.skin_median_luma_linear / clip.skin_median_luma_linear)
+        candidates.append((skin_stops, 2.0, "skin"))
+    if not candidates:
+        return 0.0
+
+    values = [c[0] for c in candidates]
+    weights = [c[1] for c in candidates]
+    center = _weighted_quantile(values, weights, 0.5)
+    disagreement = (_weighted_quantile(values, weights, 0.75)
+                    - _weighted_quantile(values, weights, 0.25))
+    excess = max(0.0, disagreement - config.EXPOSURE_AGREEMENT_TOLERANCE)
+    damping = 1.0 / (1.0 + excess / config.EXPOSURE_DAMPING_SCALE)
+    if center >= 0:
+        stops = center * damping
+        # Never push skin / highlights far past the reference anchors.
+        headroom = config.EXPOSURE_ANCHOR_HEADROOM_STOPS
+        caps = [v + headroom for v, _, label in candidates
+                if label in ("skin", "p95")]
+        if caps:
+            stops = min(stops, min(caps))
+        stops = max(stops, 0.0)
+    else:
+        # Darkening is less destructive than brightening (no noise
+        # amplification), so damp it only half as much.
+        stops = center * (0.5 + 0.5 * damping)
+    return float(np.clip(stops, -config.MAX_EXPOSURE_STOPS,
+                         config.MAX_EXPOSURE_STOPS))
+
+
 def estimate_params(ref: Analysis, clip: Analysis) -> Params:
     """Estimate adjustments that move `clip` toward `ref`."""
     p = Params()
 
-    # 1. Exposure from median linear luma ratio.
-    if clip.median_luma_linear > 1e-6 and ref.median_luma_linear > 1e-6:
-        stops = math.log2(ref.median_luma_linear / clip.median_luma_linear)
-        p.exposure_stops = float(
-            np.clip(stops, -config.MAX_EXPOSURE_STOPS, config.MAX_EXPOSURE_STOPS)
-        )
+    # 1. Exposure: robust multi-anchor estimate (see estimate_exposure_stops).
+    p.exposure_stops = estimate_exposure_stops(ref, clip)
 
     # 2. White balance from midtone Lab cast difference (skin excluded in
     #    the analysis already).

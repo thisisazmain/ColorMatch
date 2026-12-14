@@ -13,7 +13,7 @@ cd "$(dirname "$0")"
 
 # --- Find a suitable Python (3.12 preferred, 3.10+ accepted) -------------
 PYTHON=""
-for candidate in python3.12 python3.11 python3.10 python3; do
+for candidate in python3.12 /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12 python3.11 python3.10 python3; do
   if command -v "$candidate" >/dev/null 2>&1; then
     if "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
       PYTHON="$candidate"
@@ -43,15 +43,23 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; 
 fi
 
 # --- Create the virtual environment (first run only) ---------------------
-if [ ! -d ".venv" ]; then
+NEED_INSTALL=0
+if [ ! -x ".venv/bin/python" ]; then
   echo "First run: creating .venv and installing packages..."
   echo "(This can take a few minutes and needs internet this one time.)"
   "$PYTHON" -m venv .venv
+  NEED_INSTALL=1
+elif ! .venv/bin/python -c 'import streamlit, numpy, cv2, skimage, PIL, matplotlib' >/dev/null 2>&1; then
+  # Packages are missing or broken, so (re)install them. This is the only
+  # other case that needs internet; a normal launch stays fully offline.
+  echo "Some ColorMatch packages are missing, installing them..."
+  NEED_INSTALL=1
 fi
 
-# Install/update packages. Quiet when everything is already installed.
-.venv/bin/python -m pip install --quiet --upgrade pip
-.venv/bin/python -m pip install --quiet -r requirements.txt
+if [ "$NEED_INSTALL" = "1" ]; then
+  .venv/bin/python -m pip install --quiet --upgrade pip
+  .venv/bin/python -m pip install --quiet -r requirements.txt
+fi
 
 echo ""
 echo "Starting ColorMatch... your browser should open automatically."

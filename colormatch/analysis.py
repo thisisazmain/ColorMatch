@@ -93,7 +93,13 @@ class Analysis:
     glow_level: float = 0.0
     vignette_ratio: float = 1.0  # edge brightness / center brightness
     skin_fraction: float = 0.0
+    skin_median_luma_gamma: float = 0.0
+    skin_median_luma_linear: float = 0.0
     looks_like_log: bool = False
+    # Strong positive evidence the frame is already display-ready Rec.709
+    # (see config). Absence of LOG traits is NOT this: dark LOG frames are
+    # ambiguous and must not trigger the profile-mismatch warning.
+    strong_rec709_evidence: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -108,6 +114,46 @@ def _band_stats(img, lab, lum, keep, lo, hi):
     return [float(v) for v in rgb], [float(v) for v in ab]
 
 
+def _border_keep_mask(img: np.ndarray) -> np.ndarray:
+    """Mask excluding uniform letterbox / screenshot-surround borders.
+
+    Frames grabbed as screenshots often carry pure-black (or white) bars
+    and player chrome around the actual picture. Those bars are not scene
+    content: they drag the median luma down (inflating the exposure
+    estimate) and crush p5 to zero (breaking the LOG heuristic). Edge
+    rows/columns that are almost entirely near-black or near-white are
+    trimmed, up to a quarter of each dimension, and only while a
+    substantial interior remains — a genuinely dark scene keeps its
+    (non-uniform) edges.
+    """
+    h, w = img.shape[:2]
+    lum = luma(img)
+    near_black = lum < 0.03
+    near_white = lum > 0.97
+
+    def _trim(frac_black: np.ndarray, frac_white: np.ndarray,
+              limit: int) -> tuple[int, int]:
+        uniform = (frac_black > 0.98) | (frac_white > 0.98)
+        lo = 0
+        while lo < limit and uniform[lo]:
+            lo += 1
+        hi = len(uniform)
+        while hi > len(uniform) - limit and uniform[hi - 1]:
+            hi -= 1
+        return lo, hi
+
+    top, bottom = _trim(near_black.mean(axis=1), near_white.mean(axis=1),
+                        h // 4)
+    left, right = _trim(near_black.mean(axis=0), near_white.mean(axis=0),
+                        w // 4)
+    keep = np.zeros((h, w), dtype=bool)
+    if bottom - top >= max(h // 2, 8) and right - left >= max(w // 2, 8):
+        keep[top:bottom, left:right] = True
+    else:
+        keep[:, :] = True
+    return keep
+
+
 def analyze(
     img: np.ndarray,
     exclude_rect: tuple[float, float, float, float] | None = None,
@@ -115,7 +161,9 @@ def analyze(
     """Measure one Rec.709-like gamma-encoded image."""
     img = np.clip(img.astype(np.float32), 0.0, 1.0)
     h, w = img.shape[:2]
-    keep = exclude_rectangle_mask((h, w), exclude_rect)
+    keep = exclude_rectangle_mask((h, w), exclude_rect) & _border_keep_mask(img)
+    if not keep.any():
+        keep = exclude_rectangle_mask((h, w), exclude_rect)
     skin = skin_mask(img)
     lum = luma(img)
     lum_lin = luma(gamma24_decode(img))
@@ -156,6 +204,10 @@ def analyze(
     a.mean_chroma = float(chroma[keep].mean())
     a.mean_saturation = float(hsv[..., 1][keep].mean())
     a.skin_fraction = float(skin[keep].mean())
+    skin_kept = skin & keep
+    if skin_kept.sum() >= 20:
+        a.skin_median_luma_gamma = float(np.median(lum[skin_kept]))
+        a.skin_median_luma_linear = float(np.median(lum_lin[skin_kept]))
 
     # Per-hue bins (skin excluded).
     hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
@@ -219,5 +271,19 @@ def analyze(
         a.contrast_spread < config.LOG_MAX_SPREAD
         and a.percentiles_gamma["p5"] > config.LOG_BLACK_LIFT
         and a.mean_saturation < config.LOG_MAX_SATURATION
+    )
+    # Strong evidence of an already-converted, display-ready image. Note
+    # what is absent: lifted blacks / flatness failing. A dark S-Log frame
+    # (mostly black background, compressed highlights, low saturation)
+    # satisfies none of these, so it no longer false-warns.
+    a.strong_rec709_evidence = bool(
+        (a.contrast_spread > config.REC709_STRONG_SPREAD
+         and a.mean_saturation > config.REC709_STRONG_SATURATION)
+        or (a.percentiles_gamma["p95"] > config.REC709_STRONG_HIGHLIGHT
+            and a.percentiles_gamma["p5"] < config.REC709_STRONG_BLACK
+            and a.mean_saturation > config.LOG_MAX_SATURATION)
+        or (a.clipped_highlights
+            and a.contrast_spread > 0.45
+            and a.mean_saturation > 0.25)
     )
     return a

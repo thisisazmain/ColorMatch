@@ -146,7 +146,11 @@ def build_recipe(
                          "Exposure already matches; leave it.")
         ),
         why="Exposure first: matching overall brightness makes every later "
-            "judgment (contrast, color) reliable.",
+            "judgment (contrast, color) reliable. The value is estimated "
+            "from several tonal anchors (percentiles and skin) and is "
+            "kept conservative when the reference and clip are composed "
+            "very differently, so a dark background cannot blow out the "
+            "face.",
     ))
 
     # --- 02 White Balance ------------------------------------------------

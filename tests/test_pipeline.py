@@ -40,6 +40,42 @@ def test_recovers_negative_exposure():
     assert est.exposure_stops == pytest.approx(-0.7, abs=0.15)
 
 
+def test_recovers_strong_same_scene_exposure():
+    # Anchors agree for a true exposure change, so damping must not
+    # shrink a genuine large correction.
+    est = recover(Params(exposure_stops=1.5))
+    assert est.exposure_stops == pytest.approx(1.5, abs=0.2)
+
+
+def test_dark_clip_vs_bright_reference_exposure_is_not_destructive():
+    """Regression: first real test (dark S-Log portrait, mostly black
+    background, vs a bright teal city reference) produced a blown-out,
+    noisy preview because the median-luma ratio measured composition,
+    not exposure. The multi-anchor estimator must stay at or below
+    +1 stop here: beyond that (>2x linear gain, before contrast and
+    saturation amplify it further) faces clip and 8-bit shadow noise
+    explodes, while the reference's brightness mostly comes from
+    background lights the clip does not have."""
+    h = w = 160
+    clip = np.tile(np.array([0.02, 0.025, 0.03], dtype=np.float32),
+                   (h, w, 1))
+    clip[45:115, 95:140] = [0.34, 0.23, 0.17]      # face
+    clip[115:160, 80:155] = [0.05, 0.05, 0.05]     # dark clothing
+    clip[130:145, 95:140] = [0.45, 0.35, 0.08]     # yellow collar
+
+    yy, xx = np.mgrid[0:h, 0:w]
+    ref = np.stack([0.05 + 0.25 * xx / w,
+                    0.25 + 0.35 * (1 - yy / h),
+                    0.35 + 0.30 * (1 - yy / h)], axis=2).astype(np.float32)
+    ref[50:120, 55:95] = [0.48, 0.34, 0.27]        # reference face
+    for cy, cx in [(30, 20), (40, 130), (25, 90), (60, 145)]:
+        ref[cy - 6:cy + 6, cx - 10:cx + 10] = [0.95, 0.90, 0.75]
+    ref = np.clip(ref, 0, 1)
+
+    est = estimate_params(analyze(ref), analyze(clip))
+    assert 0.0 <= est.exposure_stops <= 1.0
+
+
 def test_recovers_contrast():
     est = recover(Params(contrast_slope=1.35, contrast_pivot=0.45))
     assert est.contrast_slope == pytest.approx(1.35, abs=0.2)

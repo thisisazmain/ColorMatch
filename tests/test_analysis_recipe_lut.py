@@ -33,6 +33,51 @@ def test_log_image_detected():
     log_img = rec709_to_profile(synthetic_image(), PROFILES["sony_slog3_cine"])
     assert analyze(log_img).looks_like_log
     assert not analyze(contrasty).looks_like_log
+    # The contrasty image is exactly what the "already Rec.709" warning
+    # is for; the LOG image must not trigger it.
+    assert analyze(contrasty).strong_rec709_evidence
+    assert not analyze(log_img).strong_rec709_evidence
+
+
+def _dark_slog_portrait():
+    """Very dark scene encoded as S-Log3/S-Gamut3.Cine: mostly black
+    background, one dim face, compressed highlights, low saturation."""
+    h = w = 160
+    scene = np.tile(np.array([0.01, 0.012, 0.015], dtype=np.float32),
+                    (h, w, 1))
+    scene[45:115, 95:140] = [0.30, 0.20, 0.15]
+    scene[115:160, 80:155] = [0.03, 0.03, 0.035]
+    return rec709_to_profile(scene, PROFILES["sony_slog3_cine"])
+
+
+def test_dark_slog_frame_does_not_trigger_rec709_warning():
+    """Regression: a genuine dark S-Log frame repeatedly warned "does
+    not look like LOG" because its blacks were not lifted. The warning
+    now requires strong positive Rec.709 evidence, which a dark,
+    flat, desaturated frame does not provide."""
+    log_img = _dark_slog_portrait()
+    a = analyze(log_img)
+    assert not a.strong_rec709_evidence
+    # Even with blacks crushed (screenshot / limited-range expansion),
+    # it stays ambiguous rather than "already converted".
+    crushed = analyze(log_img * 0.55)
+    assert not crushed.strong_rec709_evidence
+
+
+def test_screenshot_black_border_is_excluded_from_analysis():
+    """A frame grabbed as a screenshot carries a pure-black surround;
+    it must not drag p5/median down or break LOG detection."""
+    log_img = _dark_slog_portrait()
+    canvas = np.zeros((200, 200, 3), dtype=np.float32)
+    canvas[25:185, 20:180] = log_img
+    bordered = analyze(canvas)
+    plain = analyze(log_img)
+    assert bordered.percentiles_gamma["p5"] == pytest.approx(
+        plain.percentiles_gamma["p5"], abs=0.01)
+    assert bordered.median_luma_gamma == pytest.approx(
+        plain.median_luma_gamma, abs=0.01)
+    assert bordered.looks_like_log
+    assert not bordered.strong_rec709_evidence
 
 
 def test_recipe_cards_include_cst_in_and_out():
