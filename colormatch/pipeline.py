@@ -1035,6 +1035,17 @@ def _apply_guardrails(ref: Analysis, clip_working: np.ndarray,
     return params
 
 
+def _downscale_est(img: np.ndarray) -> np.ndarray:
+    h, w = img.shape[:2]
+    longest = max(h, w)
+    if longest <= config.ESTIMATION_MAX_DIM:
+        return img
+    scale = config.ESTIMATION_MAX_DIM / longest
+    return cv2.resize(img, (max(1, round(w * scale)),
+                            max(1, round(h * scale))),
+                      interpolation=cv2.INTER_AREA)
+
+
 def estimate_params_sequential(
     ref_img: np.ndarray,
     clip_working: np.ndarray,
@@ -1062,8 +1073,12 @@ def estimate_params_sequential(
     skin overexposure, lifted-gray blacks vs a deep-black reference,
     crushing) the composed grade still contains.
     """
+    # v2.6 speed: estimate at ESTIMATION_MAX_DIM. Color statistics
+    # (percentiles, casts, chroma) are stable at 480px, and the
+    # sequential pass re-renders/re-analyzes many times.
+    ref_img = _downscale_est(ref_img)
+    clip_working = _downscale_est(clip_working.astype(np.float32))
     ref = analyze(ref_img, exclude_rect)
-    clip_working = clip_working.astype(np.float32)
     final, current = _sequential_pass(
         ref, clip_working, exclude_rect, separate_skin, tone_mapping_out)
     residual, _ = _sequential_pass(ref, current, exclude_rect,

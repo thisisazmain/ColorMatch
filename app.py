@@ -1,4 +1,4 @@
-"""ColorMatch v2.5 — single-page color workspace.
+"""ColorMatch v2.6 — single-page color workspace.
 
 Left: viewer (final Rec.709 large, reference/converted strip, scopes).
 Right: grade controls and the serial node list 01-10; each node row
@@ -16,6 +16,9 @@ import html
 import hashlib
 import json
 import time
+import urllib.request
+import zipfile
+import io as _io_module
 from pathlib import Path
 
 import streamlit as st
@@ -24,7 +27,7 @@ from colormatch import config
 from colormatch.analysis import analyze
 from colormatch.color import (DEFAULT_PROFILE_KEY, PROFILES,
                               profile_to_working, working_to_rec709)
-from colormatch.diagnostics import grade_health
+from colormatch.diagnostics import grade_health, match_confidence
 from colormatch.io import (analysis_image, downscale, downscale_float,
                            extract_video_frame, image_to_jpeg_bytes,
                            load_image_bytes, preview_image,
@@ -44,6 +47,17 @@ STATE_DIR = Path.home() / ".colormatch"
 LAST_SELECTION_FILE = STATE_DIR / "last_selection.json"
 PRESETS_FILE = STATE_DIR / "presets.json"
 CALIBRATION_FILE = STATE_DIR / "calibration.json"
+APP_VERSION = "2.6"
+CHANGELOG = [
+    ("2.6", "Faster estimation/preview, undo/redo, guided start, "
+            "match-confidence warning, plain error messages."),
+    ("2.5", "Editable node sliders, Versions A/B/C, skin qualifier, "
+            "false color, curves, film finishing."),
+    ("2.3", "Simple copy-one-by-one node instructions."),
+    ("2.2", "Clean single-page UI: left viewer, right nodes."),
+    ("2.0", "DaVinci-style UI, fast node toggles, Node 01-10."),
+    ("1.8", "Correct S-Log to Rec.709 converter."),
+]
 
 # Muted neutral grays, thin borders, one accent. No decoration.
 CSS = """
@@ -305,8 +319,7 @@ def _save_version(letter: str) -> None:
             copy.deepcopy(snapshot)
 
 
-def _load_version(letter: str) -> None:
-    snapshot = st.session_state.get("cm_versions", {}).get(letter)
+def _apply_snapshot(snapshot) -> None:
     if not snapshot:
         return
     for key, value in snapshot["edits"].items():
@@ -320,6 +333,41 @@ def _load_version(letter: str) -> None:
         st.session_state[f"node_{key}"] = value
 
 
+def _load_version(letter: str) -> None:
+    _apply_snapshot(st.session_state.get("cm_versions", {}).get(letter))
+
+
+def _undo() -> None:
+    stack = st.session_state.get("cm_undo", [])
+    current = st.session_state.get("cm_current_snapshot")
+    if not stack or not current:
+        return
+    st.session_state.setdefault("cm_redo", []).append(
+        copy.deepcopy(current))
+    target = stack.pop()
+    st.session_state["cm_last_snapshot"] = copy.deepcopy(target)
+    _apply_snapshot(target)
+
+
+def _redo() -> None:
+    stack = st.session_state.get("cm_redo", [])
+    current = st.session_state.get("cm_current_snapshot")
+    if not stack or not current:
+        return
+    st.session_state.setdefault("cm_undo", []).append(
+        copy.deepcopy(current))
+    target = stack.pop()
+    st.session_state["cm_last_snapshot"] = copy.deepcopy(target)
+    _apply_snapshot(target)
+
+
+def _reset_session() -> None:
+    """Crash-safety reset: clear grade state, keep uploads/camera."""
+    for key in list(st.session_state.keys()):
+        if key.startswith(("cm_", "node_", "st_")):
+            st.session_state.pop(key, None)
+
+
 def _node_sliders(selected: str) -> None:
     """Editable sliders inside the selected node detail (Phase 1)."""
     if selected not in NODE_EDIT_KEYS:
@@ -327,7 +375,8 @@ def _node_sliders(selected: str) -> None:
     _label("Adjust — preview and recipe update live")
     if selected == "exposure":
         st.slider("Exposure (stops)", -3.0, 3.0, step=0.01,
-                  key="cm_edit_exposure")
+                  key="cm_edit_exposure",
+                  help="Overall brightness. +1 stop = twice as bright.")
     elif selected == "white_balance":
         c1, c2 = st.columns(2)
         c1.slider("Temperature", -1200, 1200, step=5,
@@ -351,7 +400,8 @@ def _node_sliders(selected: str) -> None:
                   key="cm_edit_highlights")
     elif selected == "saturation":
         st.slider("Saturation (Resolve, default 50)", 20, 90, step=1,
-                  key="cm_edit_saturation")
+                  key="cm_edit_saturation",
+                  help="50 is neutral in Resolve Primaries.")
     elif selected == "split_toning":
         st.slider("Split toning intensity %", 0, 200, step=5,
                   key="cm_edit_split_intensity")
@@ -373,7 +423,7 @@ def main() -> None:
     st.markdown(CSS, unsafe_allow_html=True)
     st.markdown(
         '<div class="cm-topbar"><div class="cm-logo">ColorMatch</div>'
-        '<div class="cm-ver">VERSION 2.5</div></div>',
+        f'<div class="cm-ver">VERSION {APP_VERSION}</div></div>',
         unsafe_allow_html=True)
 
     last = _read_json(LAST_SELECTION_FILE, {})
@@ -382,14 +432,15 @@ def main() -> None:
     # ---- source strip: uploads + camera, compact, one row ----
     src_ref, src_clip, src_cam = st.columns([1.1, 1.3, 1.0])
     with src_ref:
-        _label("Reference")
+        _label("1 · Reference image")
         ref_file = st.file_uploader(
             "Reference image", type=["jpg", "jpeg", "png", "tif", "tiff",
                                      "webp"], key="ref",
-            label_visibility="collapsed")
+            label_visibility="collapsed",
+            help="Film still / screenshot whose look you want.")
     clip_img_raw, clip_id = None, ""
     with src_clip:
-        _label("Your clip — unedited")
+        _label("2 · Your clip — unedited")
         clip_kind = st.radio("Clip type", ["Still frame", "Video MP4/MOV"],
                              horizontal=True, label_visibility="collapsed")
         if clip_kind == "Still frame":
@@ -403,7 +454,7 @@ def main() -> None:
                     clip_img_raw = cached_load_image(
                         clip_file.getvalue(), clip_file.name)
                 except ValueError as exc:
-                    st.error(str(exc))
+                    st.error("That file could not be used. " + str(exc))
         else:
             video_file = st.file_uploader(
                 "Unedited video", type=["mp4", "mov", "m4v"],
@@ -421,9 +472,9 @@ def main() -> None:
                     clip_img_raw = cached_video_frame(
                         data, round(float(when), 1), suffix)
                 except ValueError as exc:
-                    st.error(str(exc))
+                    st.error("That file could not be used. " + str(exc))
     with src_cam:
-        _label("Camera")
+        _label("3 · Camera")
         makes = ["Sony", "Apple", "Android", "Other"]
         make = st.selectbox(
             "Make", makes,
@@ -440,7 +491,9 @@ def main() -> None:
             "Footage profile", profile_keys,
             index=profile_keys.index(default_key),
             format_func=lambda k: PROFILES[k].label,
-            label_visibility="collapsed")
+            label_visibility="collapsed",
+            help="Profile the clip was shot in. S-Log3 on the ZV-E10 "
+                 "is S-Gamut3.Cine.")
         profile = PROFILES[profile_key]
         tm1, tm2 = st.columns(2)
         tone_mapping_in = tm1.selectbox("CST In tone mapping",
@@ -460,18 +513,29 @@ def main() -> None:
                 exclude_rect = (ex0, ey0, ex1, ey1)
 
     if ref_file is None or clip_img_raw is None:
+        missing = []
+        if ref_file is None:
+            missing.append("1 · Reference image")
+        if clip_img_raw is None:
+            missing.append("2 · Your unedited clip")
         st.markdown(
-            '<div class="cm-muted">Upload a reference image and your '
-            'unedited clip. The clip is converted S-Log to Rec.709, '
-            'then graded toward the reference; the final Rec.709 image '
-            'and the node recipe appear here.</div>',
+            '<div class="cm-detail"><h4>Start here</h4>'
+            '<div class="cm-done">Still needed: '
+            + " and ".join(missing) + '.</div>'
+            '<div class="cm-muted">Then check 3 · Camera matches how '
+            'the clip was shot. What happens: your faded S-Log clip '
+            'is converted to Rec.709, graded toward the reference, '
+            'and you get the final image plus simple node values to '
+            'copy into DaVinci Resolve. Everything stays on this '
+            'Mac.</div></div>',
             unsafe_allow_html=True)
+        _changelog()
         _how_to_apply()
         return
     try:
         ref_img = cached_load_image(ref_file.getvalue(), ref_file.name)
     except ValueError as exc:
-        st.error(str(exc))
+        st.error("That file could not be used. " + str(exc))
         return
 
     # Grade controls that affect estimation live in the right panel;
@@ -487,29 +551,41 @@ def main() -> None:
     cache = st.session_state.setdefault("cm_cache", {})
     if cache.get("key") != cache_key:
         t0 = time.perf_counter()
-        with st.spinner("Converting and measuring grade (first time only)"):
-            ref_prev = preview_image(ref_img)
-            clip_raw_prev = preview_image(clip_img_raw)
-            clip_working = profile_to_working(clip_raw_prev, profile,
-                                              tone_mapping_in)
-            clip_base = working_to_rec709(clip_working, tone_mapping_out)
-            ref_analysis = analyze(analysis_image(ref_prev), exclude_rect)
-            clip_analysis = analyze(analysis_image(clip_base), exclude_rect)
-            raw_analysis = analyze(analysis_image(clip_raw_prev),
-                                   exclude_rect)
-            params = estimate_params_sequential(
-                analysis_image(ref_prev),
-                downscale_float(clip_working, config.ANALYSIS_MAX_DIM),
-                exclude_rect, separate_skin, tone_mapping_out)
+        try:
+            with st.spinner("Converting and measuring grade "
+                            "(first time only)"):
+                ref_prev = preview_image(ref_img)
+                clip_raw_prev = preview_image(clip_img_raw)
+                clip_working = profile_to_working(
+                    clip_raw_prev, profile, tone_mapping_in)
+                clip_base = working_to_rec709(clip_working,
+                                              tone_mapping_out)
+                ref_analysis = analyze(analysis_image(ref_prev),
+                                       exclude_rect)
+                clip_analysis = analyze(analysis_image(clip_base),
+                                        exclude_rect)
+                raw_analysis = analyze(analysis_image(clip_raw_prev),
+                                       exclude_rect)
+                params = estimate_params_sequential(
+                    analysis_image(ref_prev), clip_working,
+                    exclude_rect, separate_skin, tone_mapping_out)
+        except Exception:
+            st.error("Something went wrong measuring this grade. "
+                     "Check the reference/clip files and camera "
+                     "profile, then try again. Your uploads are "
+                     "not changed.")
+            st.button("Reset grade state", key="reset_after_error",
+                      on_click=_reset_session)
+            return
         cache.clear()
         cache.update(key=cache_key, ref_prev=ref_prev,
-                     clip_raw_prev=clip_raw_prev, clip_working=clip_working,
-                     clip_base=clip_base, ref_analysis=ref_analysis,
-                     clip_analysis=clip_analysis, raw_analysis=raw_analysis,
-                     params=params, estimate_seconds=time.perf_counter() - t0,
-                     renders={})
-        # New reference/clip/settings: edits and versions belong to
-        # the previous grade, so reset them to the new auto grade.
+                     clip_raw_prev=clip_raw_prev,
+                     clip_working=clip_working, clip_base=clip_base,
+                     ref_analysis=ref_analysis,
+                     clip_analysis=clip_analysis,
+                     raw_analysis=raw_analysis, params=params,
+                     estimate_seconds=time.perf_counter() - t0,
+                     renders={}, scope_png={}, health={})
         st.session_state["cm_reset_edits"] = True
     ref_prev = cache["ref_prev"]
     clip_raw_prev = cache["clip_raw_prev"]
@@ -523,6 +599,9 @@ def main() -> None:
             st.session_state.pop(key, None)
         st.session_state.pop("cm_versions", None)
         st.session_state.pop("cm_current_snapshot", None)
+        st.session_state.pop("cm_undo", None)
+        st.session_state.pop("cm_redo", None)
+        st.session_state.pop("cm_last_snapshot", None)
     for key, value in edit_defaults.items():
         st.session_state.setdefault(key, value)
     st.session_state.setdefault("cm_global_strength", 100)
@@ -534,6 +613,15 @@ def main() -> None:
         st.warning("Clip looks already converted to Rec.709 but a LOG "
                    "profile is selected — upload the faded S-Log "
                    "original, not a converted export.")
+
+    confidence = match_confidence(ref_analysis, clip_analysis)
+    if confidence.level == "high":
+        st.markdown(f'<div class="cm-muted">{confidence.title}. '
+                    f'{confidence.suggestion}</div>',
+                    unsafe_allow_html=True)
+    else:
+        st.warning(f"{confidence.title}. {confidence.detail} "
+                   f"{confidence.suggestion}")
 
     node_keys = [k for k, _, _ in NODE_DEFS]
     node_labels = {k: label for k, label, _ in NODE_DEFS}
@@ -575,8 +663,19 @@ def main() -> None:
                       on_click=_load_version, args=(letter,),
                       disabled=letter not in versions,
                       use_container_width=True)
-        st.button("Reset all adjustments", key="reset_all",
-                  on_click=_reset_all_edits)
+        u1, u2, u3 = st.columns(3)
+        u1.button("Undo", key="cm_undo_btn", on_click=_undo,
+                  use_container_width=True,
+                  help="Undo the last slider/toggle change.")
+        u2.button("Redo", key="cm_redo_btn", on_click=_redo,
+                  use_container_width=True)
+        u3.button("Reset all", key="reset_all",
+                  on_click=_reset_all_edits, use_container_width=True,
+                  help="Back to the auto grade.")
+        st.radio("Preview quality", ["Balanced", "Fast"],
+                 horizontal=True, key="cm_preview_quality",
+                 help="Fast renders a smaller preview while you "
+                      "adjust. Recipe and LUT values do not change.")
         step_strength = {}
         with st.expander("Node strength"):
             for step in STEP_ORDER:
@@ -589,18 +688,29 @@ def main() -> None:
                               {s: True for s in STEP_ORDER})
         values = _node_values(scaled, profile)
 
+        fast = st.session_state.get("cm_preview_quality") == "Fast"
+        if fast:
+            render_raw = downscale(clip_raw_prev,
+                                   config.PREVIEW_FAST_MAX_DIM)
+            render_working = downscale_float(
+                cache["clip_working"], config.PREVIEW_FAST_MAX_DIM)
+        else:
+            render_raw = clip_raw_prev
+            render_working = cache["clip_working"]
+
         def render_cached(enabled):
             rkey = (tuple(enabled[k] for k in node_keys),
                     json.dumps(scaled.to_dict(), sort_keys=True,
                                default=str),
-                    separate_skin)
+                    separate_skin, fast)
             renders = cache.setdefault("renders", {})
             if rkey not in renders:
                 if len(renders) > 24:
                     renders.clear()
                 renders[rkey] = render_with_nodes(
-                    clip_raw_prev, profile, scaled, enabled, separate_skin,
-                    tone_mapping_in, tone_mapping_out)
+                    render_raw, profile, scaled, enabled, separate_skin,
+                    tone_mapping_in, tone_mapping_out,
+                    clip_working=render_working)
             return renders[rkey]
 
         _label("Nodes — click for settings, switch to bypass")
@@ -622,7 +732,7 @@ def main() -> None:
                           "Resolve."),
                     on_click=_select_node, args=(key,))
                 node_enabled[key] = row_sw.toggle(
-                    "On", True, key=f"node_{key}",
+                    f"{label} on/off", True, key=f"node_{key}",
                     label_visibility="collapsed",
                     help=f"{label} on/off (bypass)")
 
@@ -637,11 +747,37 @@ def main() -> None:
                 for step in STEP_ORDER},
             "node_enabled": dict(node_enabled),
         }
-        final_img, is_final = render_cached(node_enabled)
-        predicted, _ = render_cached({k: True for k in node_keys})
+        snapshot_now = st.session_state["cm_current_snapshot"]
+        last_snapshot = st.session_state.get("cm_last_snapshot")
+        if last_snapshot is not None and snapshot_now != last_snapshot:
+            undo_stack = st.session_state.setdefault("cm_undo", [])
+            undo_stack.append(copy.deepcopy(last_snapshot))
+            del undo_stack[:-30]
+            st.session_state["cm_redo"] = []
+        st.session_state["cm_last_snapshot"] = copy.deepcopy(snapshot_now)
+        try:
+            final_img, is_final = render_cached(node_enabled)
+            predicted, _ = render_cached({k: True for k in node_keys})
+        except Exception:
+            st.error("The preview could not be rendered with these "
+                     "settings. Undo or reset adjustments to continue.")
+            st.button("Reset adjustments", key="reset_render_error",
+                      on_click=_reset_all_edits)
+            return
         off_labels = [node_labels[k] for k in node_keys
                       if not node_enabled[k]]
 
+        nav1, nav2 = st.columns(2)
+        sel_idx = node_keys.index(selected)
+        nav1.button("← Previous node", key="prev_node",
+                    disabled=sel_idx == 0, use_container_width=True,
+                    on_click=_select_node,
+                    args=(node_keys[max(0, sel_idx - 1)],))
+        nav2.button("Next node →", key="next_node",
+                    disabled=sel_idx == len(node_keys) - 1,
+                    use_container_width=True, on_click=_select_node,
+                    args=(node_keys[min(len(node_keys) - 1,
+                                         sel_idx + 1)],))
         # Selected node detail, directly under the node list.
         mask_advice = residual_grid_advice(analysis_image(ref_prev),
                                            analysis_image(predicted))
@@ -662,13 +798,24 @@ def main() -> None:
         idx = node_keys.index(selected)
 
         def upto(i, force_out):
+            # Before/after are small thumbnails: render at 480px so
+            # slider changes do not pay two extra full renders.
             subset = {k: (j <= i) for j, k in enumerate(node_keys)}
             if force_out:
                 subset["cst_out"] = True
-            return render_cached(subset)[0]
+            rkey = ("small", tuple(subset[k] for k in node_keys),
+                    json.dumps(scaled.to_dict(), sort_keys=True,
+                               default=str), separate_skin)
+            renders = cache.setdefault("renders", {})
+            if rkey not in renders:
+                renders[rkey] = render_with_nodes(
+                    downscale(render_raw, 480), profile, scaled, subset,
+                    separate_skin, tone_mapping_in, tone_mapping_out,
+                    clip_working=downscale_float(render_working, 480))
+            return renders[rkey][0]
 
         if selected == "cst_in":
-            before, after = clip_raw_prev, upto(idx, False)
+            before, after = downscale(render_raw, 480), upto(idx, False)
         elif selected == "cst_out":
             before, after = upto(idx - 1, False), upto(idx, True)
         else:
@@ -725,10 +872,23 @@ def main() -> None:
             st.image(image_to_jpeg_bytes(wipe_img),
                      use_container_width=True)
         _label("Scopes — final")
+        scope_key = json.dumps(scaled.to_dict(), sort_keys=True,
+                               default=str)
+        scope_png = cache.setdefault("scope_png", {})
         s_final = downscale(predicted, 480)
+        if scope_key not in scope_png:
+            import io as _io
+            pngs = []
+            for fig in (vectorscope_figure(s_final, "Vectorscope"),
+                        waveform_figure(s_final, "Waveform")):
+                buf = _io.BytesIO()
+                fig.savefig(buf, format="png", dpi=110)
+                pngs.append(buf.getvalue())
+            scope_png.clear()
+            scope_png[scope_key] = pngs
         sc1, sc2 = st.columns(2)
-        sc1.pyplot(vectorscope_figure(s_final, "Vectorscope"))
-        sc2.pyplot(waveform_figure(s_final, "Waveform"))
+        sc1.image(scope_png[scope_key][0], use_container_width=True)
+        sc2.image(scope_png[scope_key][1], use_container_width=True)
         with st.expander("Scopes — reference comparison"):
             s_ref = downscale(ref_prev, 480)
             s_base = downscale(clip_base, 480)
@@ -743,9 +903,106 @@ def main() -> None:
                 'R/Y/G/C/B/M boxes are color targets, dashed line is skin '
                 'tones.</div>', unsafe_allow_html=True)
 
+    # ---- Send to DaVinci: two clear paths ----
+    _label("Send to DaVinci")
+    st.markdown(
+        '<div class="cm-muted">Free Resolve does not let an outside '
+        'app create nodes automatically. These are the two fastest '
+        'manual paths — pick one.</div>', unsafe_allow_html=True)
+    send_a, send_b = st.columns(2, gap="large")
+    with send_a:
+        st.markdown("#### A · Fast LUT path (3 nodes)")
+        lut_steps = [
+            "Node 01 — Color Space Transform: " + "; ".join(
+                f"{k} {v}" for k, v in recipe.cards[0].steps),
+            "Node 02 — apply the downloaded .cube LUT "
+            "(Color page > LUTs, or drag onto the node).",
+            "Node 03 — Color Space Transform: " + "; ".join(
+                f"{k} {v}" for k, v in recipe.cards[-1].steps),
+            "Compare with the final still in the package; trim "
+            "Exposure/Temperature on a node before the LUT if needed.",
+        ]
+        for i, step in enumerate(lut_steps):
+            st.checkbox(f"{i + 1}. {step}", key=f"lut_step_{i}")
+        if st.button("Prepare LUT + package", key="prepare_package",
+                     help="Builds the .cube LUT and ZIP once for the "
+                          "current grade."):
+            try:
+                lut_text = generate_cube_lut(
+                    scaled, intensity=1.0, separate_skin=separate_skin,
+                    tone_mapping_in=tone_mapping_in,
+                    tone_mapping_out=tone_mapping_out)
+                buf = _io_module.BytesIO()
+                with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("colormatch.cube", lut_text)
+                    z.writestr("recipe.md", recipe.to_markdown())
+                    z.writestr("recipe.txt", recipe.to_markdown())
+                    z.writestr("final_rec709.jpg",
+                               image_to_jpeg_bytes(predicted, 92))
+                    z.writestr("reference.jpg",
+                               image_to_jpeg_bytes(ref_prev, 92))
+                    z.writestr("README.txt",
+                               "A Fast LUT: CST In node, LUT node, "
+                               "CST Out node.\nB Editable: build "
+                               "Node 01-10 from recipe.md.\nFree "
+                               "Resolve cannot auto-create nodes "
+                               "from an outside app.\n")
+                st.session_state["cm_package"] = (
+                    json.dumps(scaled.to_dict(), sort_keys=True,
+                               default=str), lut_text, buf.getvalue())
+            except Exception:
+                st.error("Package could not be built. The recipe "
+                         "values still work in Resolve.")
+        package = st.session_state.get("cm_package")
+        current_key = json.dumps(scaled.to_dict(), sort_keys=True,
+                                 default=str)
+        if package and package[0] == current_key:
+            st.download_button("Download .cube LUT", package[1],
+                               file_name="colormatch.cube",
+                               mime="text/plain", key="dl_lut_fast")
+            st.download_button(
+                "Download package ZIP (LUT + recipe + stills)",
+                package[2], file_name="colormatch_package.zip",
+                mime="application/zip", key="dl_package")
+        elif package:
+            st.markdown('<div class="cm-muted">Grade changed — '
+                        'prepare the package again.</div>',
+                        unsafe_allow_html=True)
+    with send_b:
+        st.markdown("#### B · Editable nodes path (Node 01–10)")
+        done = [bool(st.session_state.get(f"done_{k}", False))
+                for k in node_keys]
+        st.progress(sum(done) / len(done),
+                    text=f"{sum(done)} of {len(done)} nodes done")
+        st.markdown(f"**Now: {card.heading}**")
+        _render_card_simple(card, heading=False)
+        copy_text = "\n".join(
+            [card.heading, f"In Resolve: {card.resolve_location}"]
+            + [f"{k}: {v}" for k, v in card.steps])
+        st.code(copy_text, language=None)
+        st.checkbox(f"Done — {card.heading} copied in Resolve",
+                    key=f"done_{selected}")
+        nb1, nb2 = st.columns(2)
+        nb1.button("← Previous", key="send_prev_node",
+                   disabled=sel_idx == 0, use_container_width=True,
+                   on_click=_select_node,
+                   args=(node_keys[max(0, sel_idx - 1)],))
+        nb2.button("Next node →", key="send_next_node",
+                   disabled=sel_idx == len(node_keys) - 1,
+                   use_container_width=True, on_click=_select_node,
+                   args=(node_keys[min(len(node_keys) - 1,
+                                        sel_idx + 1)],))
+
     # ---- bottom: secondary, collapsed ----
     with st.expander("Grade health"):
-        predicted_analysis = analyze(analysis_image(predicted), exclude_rect)
+        health_key = json.dumps(scaled.to_dict(), sort_keys=True,
+                                default=str)
+        health_cache = cache.setdefault("health", {})
+        if health_key not in health_cache:
+            health_cache.clear()
+            health_cache[health_key] = analyze(
+                analysis_image(predicted), exclude_rect)
+        predicted_analysis = health_cache[health_key]
         for diag in grade_health(ref_analysis, clip_analysis,
                                  predicted_analysis):
             st.markdown(f"**{diag.level.upper()} — {diag.title}.** "
@@ -779,13 +1036,18 @@ def main() -> None:
         lut_intensity = e3.slider("LUT intensity", 0, 100, 100) / 100.0
         if e3.checkbox("Generate LUT (.cube, color only, "
                        "between Node 01 and 10)"):
-            e3.download_button(
-                "Download LUT",
-                generate_cube_lut(scaled, intensity=lut_intensity,
-                                  separate_skin=separate_skin,
-                                  tone_mapping_in=tone_mapping_in,
-                                  tone_mapping_out=tone_mapping_out),
-                file_name="colormatch.cube", mime="text/plain")
+            try:
+                lut_text = generate_cube_lut(
+                    scaled, intensity=lut_intensity,
+                    separate_skin=separate_skin,
+                    tone_mapping_in=tone_mapping_in,
+                    tone_mapping_out=tone_mapping_out)
+                e3.download_button("Download LUT", lut_text,
+                                   file_name="colormatch.cube",
+                                   mime="text/plain")
+            except Exception:
+                e3.error("LUT could not be generated. The recipe "
+                         "values above still work in Resolve.")
         _label("Presets")
         preset_data = {"make": make, "model": model, "profile": profile_key,
                        "global_strength": global_strength,
@@ -833,8 +1095,37 @@ def main() -> None:
                 for line in recheck_advice(ref_analysis, graded_analysis):
                     st.markdown(f"- {line}")
             except ValueError as exc:
-                st.error(str(exc))
+                st.error("That file could not be used. " + str(exc))
+    _changelog()
     _how_to_apply()
+
+
+def _changelog() -> None:
+    with st.expander(f"What's new — Version {APP_VERSION}"):
+        for version, text in CHANGELOG:
+            st.markdown(f"**{version}** — {text}")
+        st.markdown(
+            '<div class="cm-muted">Update on your Mac: stop the app '
+            '(Ctrl+C in the terminal), run git pull, then ./run.sh. '
+            'Nothing is checked online unless you press the button '
+            'below.</div>', unsafe_allow_html=True)
+        if st.button("Check for update (online, optional)",
+                     key="check_update"):
+            try:
+                req = urllib.request.Request(
+                    "https://api.github.com/repos/thisisazmain/"
+                    "ColorMatch/commits/main",
+                    headers={"Accept": "application/vnd.github+json"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                msg = data.get("commit", {}).get("message", "")
+                st.success(f"Latest on GitHub: {msg.splitlines()[0]}. "
+                           "If that is newer than this version, "
+                           "git pull and restart.")
+            except Exception:
+                st.error("Could not check online (no connection or "
+                         "GitHub unavailable). The app still works "
+                         "fully offline.")
 
 
 def _how_to_apply() -> None:

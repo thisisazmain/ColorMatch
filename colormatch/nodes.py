@@ -61,6 +61,7 @@ def render_with_nodes(
     separate_skin: bool = True,
     tone_mapping_in: str = "DaVinci",
     tone_mapping_out: str = "DaVinci",
+    clip_working: np.ndarray | None = None,
 ) -> tuple[np.ndarray, bool]:
     """Render the preview with the given nodes on/off.
 
@@ -74,7 +75,10 @@ def render_with_nodes(
     if node_enabled:
         enabled.update(node_enabled)
 
-    if enabled["cst_in"]:
+    if enabled["cst_in"] and clip_working is not None:
+        # v2.6: caller caches Node 01 output; toggles/sliders skip it.
+        working = clip_working
+    elif enabled["cst_in"]:
         working = profile_to_working(clip_raw, profile, tone_mapping_in)
     else:
         # Bypass: raw signal treated as working-space values, as-is.

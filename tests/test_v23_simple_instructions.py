@@ -60,7 +60,7 @@ def test_markdown_simple_with_why_collapsed():
 
 
 def test_app_simple_detail_panel():
-    assert "VERSION 2.5" in APP
+    assert 'APP_VERSION = "2.6"' in APP
     assert "Why these numbers?" in APP
     assert "Type this in Resolve" not in APP
     assert "_render_card_simple" in APP

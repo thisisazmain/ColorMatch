@@ -299,9 +299,16 @@ GLOW_SUGGEST_DELTA = 0.03
 # Images are downscaled so the longest side is at most this many pixels
 # before analysis. Keeps the app fast on an M1 MacBook Pro; color statistics
 # do not need full resolution.
-ANALYSIS_MAX_DIM = 960
+ANALYSIS_MAX_DIM = 640  # v2.6: stats stable, faster health/mask
 # Preview images are downscaled to at most this longest side.
 PREVIEW_MAX_DIM = 960  # v2: faster toggle renders
+# Estimation statistics do not need 960px: the sequential estimator
+# re-renders + re-analyzes ~15 times, so it runs at 480px (v2.6,
+# ~4x fewer pixels, params unchanged within noise). Preview/health
+# still use the larger sizes above.
+ESTIMATION_MAX_DIM = 480
+# Optional Fast preview render size (viewer only; recipe/LUT unaffected).
+PREVIEW_FAST_MAX_DIM = 640
 # Luma percentiles reported for every image.
 PERCENTILES = (1, 5, 25, 50, 75, 90, 95, 99)
 

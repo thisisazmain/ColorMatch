@@ -229,3 +229,65 @@ def grade_health(ref: Analysis, base: Analysis,
                 "No action needed."))
 
     return out
+
+
+@dataclass
+class MatchConfidence:
+    level: str  # "high" | "medium" | "low"
+    title: str
+    detail: str
+    suggestion: str
+
+
+def match_confidence(ref: Analysis, clip: Analysis) -> MatchConfidence:
+    """How much to trust the auto match, in plain language (v2.6).
+
+    The estimator matches statistics; when the reference and clip are
+    very different scenes (brightness, contrast, skin presence,
+    colorfulness), those statistics partly measure composition, not
+    the look. This warns instead of silently over-matching.
+    """
+    reasons: list[str] = []
+    score = 0
+    stops = _stops(ref.median_luma_linear, clip.median_luma_linear)
+    if stops is not None and abs(stops) > 1.5:
+        score += 2 if abs(stops) > 2.5 else 1
+        reasons.append(
+            f"reference is about {abs(stops):.1f} stops "
+            f"{'brighter' if stops > 0 else 'darker'} than your clip")
+    if ref.contrast_spread > 0.05 and clip.contrast_spread > 0.05:
+        ratio = ref.contrast_spread / clip.contrast_spread
+        if ratio > 1.8 or ratio < 0.55:
+            score += 1
+            reasons.append("contrast range is very different")
+    ref_skin = ref.skin_fraction >= 0.02
+    clip_skin = clip.skin_fraction >= 0.02
+    if ref_skin != clip_skin:
+        score += 1
+        reasons.append(
+            "skin is clearly visible in the "
+            + ("reference but not your clip" if ref_skin
+               else "clip but not the reference"))
+    if ref.colorful_mean_chroma > 3 and clip.colorful_mean_chroma > 3:
+        ratio = ref.colorful_mean_chroma / clip.colorful_mean_chroma
+        if ratio > 2.2 or ratio < 0.45:
+            score += 1
+            reasons.append("colorfulness is very different")
+    if score == 0:
+        return MatchConfidence(
+            "high", "Match confidence: high",
+            "Reference and clip are similar enough for the statistics "
+            "to describe the look, not just the scene.",
+            "Strength 100 is a good starting point.")
+    level = "low" if score >= 3 else "medium"
+    suggestion = (
+        "Try Strength 60–80 and judge skin by eye; expect more "
+        "manual finishing." if level == "low" else
+        "Try Strength 80–100; check skin and blacks before copying "
+        "every value.")
+    return MatchConfidence(
+        level, f"Match confidence: {level}",
+        "The " + "; ".join(reasons) + ". The app still matches the "
+        "look as far as it safely can, but some numbers may be "
+        "chasing scene differences instead of color.",
+        suggestion)

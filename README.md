@@ -98,25 +98,29 @@ send it back with a note about what you clicked.
    image check exposure (False color), crushed/clipped detail
    (Clipping), and skin-protection coverage (Skin qualifier, with a
    Skin protection % slider in the Grade panel).
-4. **Apply the recipe in Resolve.** Create serial nodes in this order and
+4. **Send to DaVinci** (section under the viewer): **A · Fast LUT
+   path** — CST In node, LUT node, CST Out node, with a checklist and
+   one-click package ZIP (LUT + recipe + final/reference stills); or
+   **B · Editable nodes path** — Node 01-10 one at a time with simple
+   values, copy block, done checkbox and progress. Free Resolve does
+   not let an outside app create nodes automatically. Undo/Redo are
+   in the Grade panel; a match-confidence note warns when the
+   reference and clip are very different scenes. There is no
+   autosave — Versions A/B/C and exports are how you keep a look.
+5. **Apply the recipe in Resolve.** Create serial nodes in this order and
    label them: `01 CST In` → `02 Exposure` → `03 White Balance` →
    `04 Contrast` → `05 Highlights / Shadows` → `06 Saturation` →
    `07 Color Shifts` → `08 Split Toning` → `10 CST Out`.
    - `01 CST In`: Color Space Transform, Input = your camera gamut/gamma
      (the card shows the exact values), Output = DaVinci Wide Gamut /
-     DaVinci Intermediate, Tone Mapping Method = None (the app's
-     default and the recommended chain: proper converted base,
-     deep blacks; if you change it in Resolve, change the matching
-     "CST In tone mapping" selector in the app sidebar too).
+     DaVinci Intermediate, Tone Mapping Method = DaVinci (the app
+     default, calibrated to match this Resolve chain; keep the
+     app's "CST In tone mapping" selector matched).
    - Grading nodes: type in the values from each card.
    - `10 CST Out`: Color Space Transform, Input = DaVinci Wide Gamut /
      DaVinci Intermediate, Output = Rec.709 / Gamma 2.4, Tone Mapping
      Method = DaVinci (app default; keep the app's "CST Out tone
-     mapping" selector matched to whatever you set here). DaVinci
-     tone mapping on BOTH CSTs is double tone mapping — faded,
-     lifted blacks; it remains selectable in the app for matching
-     Resolve exports made that way, but None (CST In) / DaVinci
-     (CST Out) is the default proper base.
+     mapping" selector matched to whatever you set here).
    - Optional `09 Finishing` (grain/glow/vignette) as a **parallel** node.
    - Add your own masks/power windows where the mask advice suggests.
 5. **Re-check.** Export one graded still from Resolve, upload it in the
