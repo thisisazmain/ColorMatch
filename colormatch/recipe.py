@@ -27,6 +27,19 @@ class Card:
     delta: str
     instruction: str
     why: str
+    # v2.3 simple copy-one-by-one view: where in Resolve, the exact
+    # rows to type (label, value), one plain line, and whether the
+    # node can be skipped entirely. The measured/why detail above
+    # stays available under "Why these numbers?".
+    resolve_location: str = ""
+    steps: list = field(default_factory=list)  # list[(label, value)]
+    plain_line: str = ""
+    skip: bool = False
+
+    @property
+    def heading(self) -> str:
+        num, _, rest = self.node_label.partition(" ")
+        return f"Node {num} — {rest}"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -62,19 +75,30 @@ class Recipe:
             "",
             f"Input profile: **{self.profile_label}**  ",
             "Output: Rec.709 / Gamma 2.4. Create the nodes in this order "
-            "in DaVinci Resolve and type in the values. This is a starting "
-            "point, not an exact match — finish by eye.",
+            "in DaVinci Resolve and copy each value, one by one.",
             "",
         ]
         for card in self.cards:
+            lines += [f"## {card.heading}", ""]
+            if card.skip:
+                lines += ["Leave at default — skip this node.", ""]
+            else:
+                lines += [f"In Resolve: **{card.resolve_location}**", ""]
+                for i, (label, value) in enumerate(card.steps, 1):
+                    lines.append(f"{i}. **{label}:** {value}")
+                lines.append("")
+            if card.plain_line:
+                lines += [f"Done. {card.plain_line}", ""]
             lines += [
-                f"## {card.node_label}",
+                "<details><summary>Why these numbers?</summary>",
                 "",
                 f"- Reference: {card.reference_value}",
                 f"- Your clip: {card.clip_value}",
                 f"- Difference: {card.delta}",
-                f"- **Do this:** {card.instruction}",
+                f"- Detail: {card.instruction}",
                 f"- Why: {card.why}",
+                "",
+                "</details>",
                 "",
             ]
         lines += ["## Node tree plan", ""]
@@ -438,6 +462,156 @@ def build_recipe(
             "delivery space. Nothing should come after this node except "
             "delivery-safe finishing.",
     ))
+
+
+    # --- v2.3 simple steps: what to tweak, how much, nothing else ------
+    def _rgb(t):
+        return f"R {t[0]:+.3f} · G {t[1]:+.3f} · B {t[2]:+.3f}"
+
+    c = cards[0]
+    c.resolve_location = "Effects > Color Space Transform"
+    c.steps = [
+        ("Input Color Space", profile.resolve_input_color_space),
+        ("Input Gamma", profile.resolve_input_gamma),
+        ("Output Color Space", "DaVinci Wide Gamut"),
+        ("Output Gamma", "DaVinci Intermediate"),
+        ("Tone Mapping Method", tone_mapping_in),
+        ("Gamut Mapping Method", "None"),
+        ("Apply Forward/Inverse OOTF", "Off"),
+    ]
+    c.plain_line = "Converts your camera footage into Resolve's working space."
+
+    c = cards[1]
+    c.resolve_location = "Color Wheels > HDR"
+    c.skip = abs(stops) < 0.05
+    c.steps = [("Exposure", f"{stops:+.2f} stops")]
+    c.plain_line = ("Makes the image brighter." if stops > 0 else
+                    "Makes the image darker.")
+
+    c = cards[2]
+    c.resolve_location = "Color Wheels > Primaries"
+    c.skip = abs(temp) < 5 and abs(tint) < 5
+    c.steps = []
+    if abs(temp) >= 5:
+        c.steps.append(("Temperature", f"{temp:+.0f}"))
+    if abs(tint) >= 5:
+        c.steps.append(("Tint", f"{tint:+.0f}"))
+    warm = "warmer" if temp > 0 else "cooler"
+    mag = "more magenta" if tint > 0 else "more green"
+    c.plain_line = (f"Makes the image {warm}." if abs(temp) >= abs(tint)
+                    else f"Makes the image {mag}.")
+
+    c = cards[3]
+    c.resolve_location = "Color Wheels > Primaries, then Curves > Custom"
+    c.skip = (abs(resolve_contrast - 1.0) < 0.01
+              and abs(params.contrast_pivot
+                      - config.RESOLVE_PIVOT_DEFAULT) < 0.01
+              and not any(abs(v) >= 0.005 for v in params.curve_offsets))
+    c.steps = [("Contrast", f"{resolve_contrast:.3f}"),
+               ("Pivot", f"{params.contrast_pivot:.3f}")]
+    for name, offset in zip(
+            ("Blacks", "Shadows", "Mids", "Highlights", "Whites"),
+            params.curve_offsets):
+        if abs(offset) >= 0.005:
+            c.steps.append(
+                (f"Curves > Custom — {name} point", f"{offset * 100:+.0f}"))
+    c.plain_line = ("Adds contrast." if resolve_contrast > 1 else
+                    "Softens contrast — flatter, like the reference.")
+
+    c = cards[4]
+    c.resolve_location = "Color Wheels > Primaries"
+    c.steps = []
+    if abs(params.shadow_offset * 100) >= 1:
+        c.steps.append(("Shadows", f"{params.shadow_offset * 100:+.0f}"))
+    if abs(params.highlight_offset * 100) >= 1:
+        c.steps.append(("Highlights",
+                        f"{params.highlight_offset * 100:+.0f}"))
+    if abs(lift) >= 0.005:
+        c.steps.append(("Lift wheel offset (all channels)", f"{lift:+.3f}"))
+    if abs(gain_off) >= 0.005:
+        c.steps.append(("Gain wheel offset (all channels)",
+                        f"{gain_off:+.3f}"))
+    c.skip = not c.steps
+    c.plain_line = "Sets where the blacks and whites land."
+
+    c = cards[5]
+    c.resolve_location = "Color Wheels > Primaries"
+    c.skip = abs(resolve_sat - config.RESOLVE_SATURATION_DEFAULT) < 1
+    c.steps = [("Saturation", f"{resolve_sat:.0f}")]
+    if params.skin_protection > 0.01 and resolve_sat > 50:
+        c.steps.append((
+            "Skin protection (parallel qualifier node, pull Saturation "
+            "back on skin)", f"{params.skin_protection * 100:.0f}% hold-back"))
+    c.plain_line = ("Makes colors stronger." if resolve_sat > 50 else
+                    "Makes colors softer / more muted.")
+
+    c = cards[6]
+    c.resolve_location = "Curves > Hue vs Hue / Hue vs Sat"
+    c.steps = []
+    for i, (shift, satf) in enumerate(
+            zip(params.hue_shifts, params.hue_sat_factors)):
+        if abs(shift) >= 2.0:
+            c.steps.append((f"{HUE_BIN_NAMES[i]} — Hue vs Hue",
+                            f"{shift:+.0f}°"))
+        if abs(satf - 1.0) >= 0.08:
+            c.steps.append((f"{HUE_BIN_NAMES[i]} — Hue vs Sat",
+                            f"×{satf:.2f}"))
+    c.skip = not c.steps
+    c.plain_line = "Shifts only the colors listed — nothing else moves."
+
+    c = cards[7]
+    c.resolve_location = "Color Wheels > Primaries (Lift / Gain wheels)"
+    c.steps = []
+    if any(abs(v) > 0.004 for v in params.split_shadow_tint):
+        c.steps.append(("Lift wheel — shadow tint",
+                        _rgb(params.split_shadow_tint)))
+    if any(abs(v) > 0.004 for v in params.split_highlight_tint):
+        c.steps.append(("Gain wheel — highlight tint",
+                        _rgb(params.split_highlight_tint)))
+    if any(abs(v) > 0.004 for v in params.skin_tint):
+        c.steps.append(("Skin only (parallel node, HSL qualifier, "
+                        "Gamma/Gain)", _rgb(params.skin_tint)))
+    c.skip = not c.steps
+    c.plain_line = "Tints the shadows and highlights separately."
+
+    c = cards[8]
+    c.resolve_location = "Motion Effects (NR) + Effects > Sharpen"
+    c.steps = []
+    if nr >= 1:
+        c.steps.append(("Noise reduction", f"{nr:.0f} / 100"))
+        c.steps.append(("  Chroma / Luma (starting point)",
+                        f"{nr * 0.5:.0f} / {nr * 0.25:.0f}"))
+    if sharp >= 1:
+        c.steps.append(("Sharpen amount", f"{sharp:.0f} / 100"))
+    for name, key in (("Vignette", "vignette"), ("Film grain", "grain"),
+                      ("Glow", "glow"), ("Halation", "halation")):
+        amount = fin.get(f"{key}_amount")
+        if amount is None:
+            amount = 25 if fin.get(key) else 0
+        if float(amount) >= 1:
+            c.steps.append(
+                (f"{name} (parallel node)", f"{float(amount):.0f} / 100"))
+    c.skip = not c.steps
+    c.plain_line = "Cleans grain, sharpens a little, adds film finishing."
+
+    c = cards[9]
+    c.resolve_location = "Effects > Color Space Transform"
+    c.steps = [
+        ("Input Color Space", "DaVinci Wide Gamut"),
+        ("Input Gamma", "DaVinci Intermediate"),
+        ("Output Color Space", "Rec.709"),
+        ("Output Gamma", "Gamma 2.4"),
+        ("Tone Mapping Method", tone_mapping_out),
+        ("Gamut Mapping Method",
+         "Saturation Compression (if shown, else leave default)"),
+        ("Max Input / Output Luminance", "Leave at default"),
+        ("Apply Forward/Inverse OOTF", "Off"),
+    ]
+    c.plain_line = "Converts back to Rec.709 for delivery. Last node — nothing after it."
+
+    for c in cards:
+        if c.skip:
+            c.plain_line = "Nothing to change here."
 
     node_tree = [
         "Serial chain: 01 CST In -> 02 Exposure -> 03 White Balance -> "

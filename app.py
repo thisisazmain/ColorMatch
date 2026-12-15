@@ -1,4 +1,4 @@
-"""ColorMatch v2.2 — single-page color workspace.
+"""ColorMatch v2.5 — single-page color workspace.
 
 Left: viewer (final Rec.709 large, reference/converted strip, scopes).
 Right: grade controls and the serial node list 01-10; each node row
@@ -12,6 +12,7 @@ Everything local; never controls Resolve.
 from __future__ import annotations
 
 import copy
+import html
 import hashlib
 import json
 import time
@@ -37,6 +38,7 @@ from colormatch.recheck import recheck_advice
 from colormatch.recipe import build_recipe
 from colormatch.scopes import (histogram_figure, vectorscope_figure,
                                waveform_figure)
+from colormatch.viewer import FALSE_COLOR_LEGEND, VIEWER_MODES, viewer_image
 
 STATE_DIR = Path.home() / ".colormatch"
 LAST_SELECTION_FILE = STATE_DIR / "last_selection.json"
@@ -74,6 +76,13 @@ h1,h2,h3,h4 {color:#e8eaed !important; font-weight:600;}
  border:1px solid #c98a2d;color:#f0e6d6;}
 div[data-testid="stToggle"] {padding-top:6px;}
 label[data-testid="stWidgetLabel"] p {font-size:12px;color:#9ba1ab;}
+.cm-steps {width:100%;border-collapse:collapse;margin:6px 0 8px;}
+.cm-steps td {padding:7px 10px;border-bottom:1px solid #33363c;
+ font-size:16px;color:#e8eaed;font-variant-numeric:tabular-nums;}
+.cm-steps td.n {color:#8b9099;width:28px;font-size:13px;}
+.cm-steps td.v {text-align:right;font-weight:650;white-space:nowrap;}
+.cm-loc {color:#9ba1ab;font-size:13px;margin:2px 0 4px;}
+.cm-done {color:#cfd3d9;font-size:14px;margin:4px 0 2px;}
 div[data-testid="stExpander"] {border:1px solid #33363c;border-radius:3px;
  background:#1c1e22;}
 </style>
@@ -138,13 +147,233 @@ def _label(text: str) -> None:
                 unsafe_allow_html=True)
 
 
+def _render_card_simple(card, heading: bool = True) -> None:
+    """Simple copy-one-by-one node instructions (v2.3)."""
+    if heading:
+        st.markdown(f"#### {card.heading}")
+    if card.skip:
+        st.markdown('<div class="cm-done">Leave at default — '
+                    'skip this node.</div>', unsafe_allow_html=True)
+    else:
+        st.markdown(
+            f'<div class="cm-loc">In Resolve: '
+            f'{html.escape(card.resolve_location)}</div>',
+            unsafe_allow_html=True)
+        rows = "".join(
+            f'<tr><td class="n">{i}</td>'
+            f'<td>{html.escape(label.strip())}</td>'
+            f'<td class="v">{html.escape(value)}</td></tr>'
+            for i, (label, value) in enumerate(card.steps, 1))
+        st.markdown(f'<table class="cm-steps">{rows}</table>',
+                    unsafe_allow_html=True)
+    if card.plain_line:
+        st.markdown(f'<div class="cm-done">Done. '
+                    f'{html.escape(card.plain_line)}</div>',
+                    unsafe_allow_html=True)
+
+
+def _why_html(card) -> str:
+    return (
+        f'<div class="cm-muted">Reference: '
+        f'{html.escape(card.reference_value)}'
+        f'<br>Your clip: {html.escape(card.clip_value)}'
+        f'<br>Difference: {html.escape(card.delta)}'
+        f'<br>Detail: {html.escape(card.instruction)}'
+        f'<br>Why: {html.escape(card.why)}</div>')
+
+
+
+# ---- Phase 1 control: editable node sliders + versions A/B/C ----
+# Edit values live in session state under cm_edit_* keys, initialized
+# from the auto grade. Changing a slider only re-renders (cached
+# estimation untouched) and the recipe is rebuilt from edited params,
+# so the numbers to type in Resolve always match the preview.
+NODE_EDIT_KEYS = {
+    "exposure": ["cm_edit_exposure"],
+    "white_balance": ["cm_edit_temperature", "cm_edit_tint"],
+    "contrast": ["cm_edit_contrast", "cm_edit_pivot",
+                 "cm_edit_curve_0", "cm_edit_curve_1", "cm_edit_curve_2",
+                 "cm_edit_curve_3", "cm_edit_curve_4"],
+    "highlights_shadows": ["cm_edit_shadows", "cm_edit_highlights"],
+    "saturation": ["cm_edit_saturation"],
+    "split_toning": ["cm_edit_split_intensity"],
+    "finishing": ["cm_edit_nr", "cm_edit_sharpen", "cm_edit_grain",
+                  "cm_edit_glow", "cm_edit_halation", "cm_edit_vignette"],
+}
+ALL_EDIT_KEYS = [k for keys in NODE_EDIT_KEYS.values() for k in keys]
+
+
+def _edit_defaults(auto) -> dict:
+    """Slider starting values = the auto grade, in Resolve units."""
+    da, db = auto.wb_delta_ab
+    fin = auto.finishing
+    return {
+        "cm_edit_exposure": round(float(auto.exposure_stops), 2),
+        "cm_edit_temperature": round(float(np_clip(
+            db * config.TEMP_UNITS_PER_LAB_UNIT,
+            -config.MAX_TEMP_DELTA, config.MAX_TEMP_DELTA))),
+        "cm_edit_tint": round(float(np_clip(
+            da * config.TINT_UNITS_PER_LAB_UNIT,
+            -config.MAX_TINT_DELTA, config.MAX_TINT_DELTA))),
+        "cm_edit_contrast": round(float(
+            auto.contrast_slope ** config.CONTRAST_EXPONENT), 3),
+        "cm_edit_pivot": round(float(auto.contrast_pivot), 3),
+        **{f"cm_edit_curve_{i}": round(float(v) * 100, 1)
+           for i, v in enumerate(auto.curve_offsets)},
+        "cm_edit_shadows": round(float(auto.shadow_offset) * 100, 1),
+        "cm_edit_highlights": round(float(auto.highlight_offset) * 100, 1),
+        "cm_edit_saturation": round(float(
+            config.RESOLVE_SATURATION_DEFAULT
+            * (1.0 + (auto.saturation_factor - 1.0)
+               * config.SATURATION_EXPONENT))),
+        "cm_edit_split_intensity": 100,
+        "cm_edit_nr": int(fin.get("noise_reduction", 35)),
+        "cm_edit_sharpen": int(fin.get("sharpen", 25)),
+        "cm_edit_grain": int(fin.get("grain_amount", 25 if fin.get("grain") else 0)),
+        "cm_edit_glow": int(fin.get("glow_amount", 20 if fin.get("glow") else 0)),
+        "cm_edit_halation": int(fin.get("halation_amount", 0)),
+        "cm_edit_vignette": int(fin.get(
+            "vignette_amount", 35 if fin.get("vignette") else 0)),
+    }
+
+
+def np_clip(value, lo, hi):
+    return max(lo, min(hi, value))
+
+
+def _params_from_edits(auto):
+    """Auto params with the user's node-slider edits applied."""
+    p = copy.deepcopy(auto)
+    e = st.session_state
+    p.exposure_stops = float(e["cm_edit_exposure"])
+    db = float(e["cm_edit_temperature"]) / config.TEMP_UNITS_PER_LAB_UNIT
+    da = float(e["cm_edit_tint"]) / config.TINT_UNITS_PER_LAB_UNIT
+    p.wb_delta_ab = [da, db]
+    k = config.WB_GAIN_PER_LAB_UNIT
+    p.wb_gains = [float(np_clip(1.0 + db * k, 0.55, 1.8)),
+                  float(np_clip(1.0 - da * k, 0.55, 1.8)),
+                  float(np_clip(1.0 - db * k, 0.55, 1.8))]
+    p.contrast_slope = float(e["cm_edit_contrast"]) ** (
+        1.0 / config.CONTRAST_EXPONENT)
+    p.contrast_pivot = float(e["cm_edit_pivot"])
+    p.curve_offsets = [float(e[f"cm_edit_curve_{i}"]) / 100.0
+                       for i in range(5)]
+    p.shadow_offset = float(e["cm_edit_shadows"]) / 100.0
+    p.highlight_offset = float(e["cm_edit_highlights"]) / 100.0
+    p.saturation_factor = 1.0 + (
+        float(e["cm_edit_saturation"])
+        / config.RESOLVE_SATURATION_DEFAULT - 1.0) / config.SATURATION_EXPONENT
+    split = float(e["cm_edit_split_intensity"]) / 100.0
+    p.split_shadow_tint = [v * split for v in auto.split_shadow_tint]
+    p.split_highlight_tint = [v * split for v in auto.split_highlight_tint]
+    p.skin_tint = [v * split for v in auto.skin_tint]
+    p.skin_protection = float(
+        st.session_state.get("cm_skin_protection", 65)) / 100.0
+    p.finishing["noise_reduction"] = int(e["cm_edit_nr"])
+    p.finishing["sharpen"] = int(e["cm_edit_sharpen"])
+    for name in ("grain", "glow", "halation", "vignette"):
+        amount = int(e[f"cm_edit_{name}"])
+        p.finishing[f"{name}_amount"] = amount
+        p.finishing[name] = amount > 0
+    return p
+
+
+def _reset_node_edits(node_key: str) -> None:
+    defaults = st.session_state.get("cm_edit_defaults", {})
+    for key in NODE_EDIT_KEYS.get(node_key, []):
+        if key in defaults:
+            st.session_state[key] = defaults[key]
+
+
+def _reset_all_edits() -> None:
+    defaults = st.session_state.get("cm_edit_defaults", {})
+    for key, value in defaults.items():
+        st.session_state[key] = value
+    st.session_state["cm_global_strength"] = 100
+    st.session_state["cm_skin_protection"] = 65
+    st.session_state["cm_separate_skin"] = True
+    for step in STEP_ORDER:
+        st.session_state[f"st_{step}"] = 100
+    for key, _, _ in NODE_DEFS:
+        st.session_state[f"node_{key}"] = True
+
+
+def _save_version(letter: str) -> None:
+    snapshot = st.session_state.get("cm_current_snapshot")
+    if snapshot:
+        st.session_state.setdefault("cm_versions", {})[letter] = \
+            copy.deepcopy(snapshot)
+
+
+def _load_version(letter: str) -> None:
+    snapshot = st.session_state.get("cm_versions", {}).get(letter)
+    if not snapshot:
+        return
+    for key, value in snapshot["edits"].items():
+        st.session_state[key] = value
+    st.session_state["cm_global_strength"] = snapshot["global_strength"]
+    st.session_state["cm_skin_protection"] = snapshot["skin_protection"]
+    st.session_state["cm_separate_skin"] = snapshot["separate_skin"]
+    for step, value in snapshot["step_strength"].items():
+        st.session_state[f"st_{step}"] = value
+    for key, value in snapshot["node_enabled"].items():
+        st.session_state[f"node_{key}"] = value
+
+
+def _node_sliders(selected: str) -> None:
+    """Editable sliders inside the selected node detail (Phase 1)."""
+    if selected not in NODE_EDIT_KEYS:
+        return
+    _label("Adjust — preview and recipe update live")
+    if selected == "exposure":
+        st.slider("Exposure (stops)", -3.0, 3.0, step=0.01,
+                  key="cm_edit_exposure")
+    elif selected == "white_balance":
+        c1, c2 = st.columns(2)
+        c1.slider("Temperature", -1200, 1200, step=5,
+                  key="cm_edit_temperature")
+        c2.slider("Tint", -150, 150, step=1, key="cm_edit_tint")
+    elif selected == "contrast":
+        c1, c2 = st.columns(2)
+        c1.slider("Contrast", 0.70, 1.30, step=0.005,
+                  key="cm_edit_contrast")
+        c2.slider("Pivot", 0.05, 0.90, step=0.005, key="cm_edit_pivot")
+        _label("Custom curve")
+        cols = st.columns(5)
+        for i, name in enumerate(
+                ("Blacks", "Shadows", "Mids", "Highlights", "Whites")):
+            cols[i].slider(name, -10.0, 10.0, step=0.5,
+                           key=f"cm_edit_curve_{i}")
+    elif selected == "highlights_shadows":
+        c1, c2 = st.columns(2)
+        c1.slider("Shadows", -15.0, 15.0, step=0.5, key="cm_edit_shadows")
+        c2.slider("Highlights", -15.0, 15.0, step=0.5,
+                  key="cm_edit_highlights")
+    elif selected == "saturation":
+        st.slider("Saturation (Resolve, default 50)", 20, 90, step=1,
+                  key="cm_edit_saturation")
+    elif selected == "split_toning":
+        st.slider("Split toning intensity %", 0, 200, step=5,
+                  key="cm_edit_split_intensity")
+    elif selected == "finishing":
+        c1, c2 = st.columns(2)
+        c1.slider("Noise reduction", 0, 100, key="cm_edit_nr")
+        c2.slider("Sharpen", 0, 100, key="cm_edit_sharpen")
+        c1.slider("Film grain", 0, 100, key="cm_edit_grain")
+        c2.slider("Glow", 0, 100, key="cm_edit_glow")
+        c1.slider("Halation", 0, 100, key="cm_edit_halation")
+        c2.slider("Vignette", 0, 100, key="cm_edit_vignette")
+    st.button("Reset this node", key=f"reset_node_{selected}",
+              on_click=_reset_node_edits, args=(selected,))
+
+
 def main() -> None:
     st.set_page_config(page_title="ColorMatch", layout="wide",
                        initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
     st.markdown(
         '<div class="cm-topbar"><div class="cm-logo">ColorMatch</div>'
-        '<div class="cm-ver">VERSION 2.2</div></div>',
+        '<div class="cm-ver">VERSION 2.5</div></div>',
         unsafe_allow_html=True)
 
     last = _read_json(LAST_SELECTION_FILE, {})
@@ -279,11 +508,25 @@ def main() -> None:
                      clip_analysis=clip_analysis, raw_analysis=raw_analysis,
                      params=params, estimate_seconds=time.perf_counter() - t0,
                      renders={})
+        # New reference/clip/settings: edits and versions belong to
+        # the previous grade, so reset them to the new auto grade.
+        st.session_state["cm_reset_edits"] = True
     ref_prev = cache["ref_prev"]
     clip_raw_prev = cache["clip_raw_prev"]
     clip_base = cache["clip_base"]
     ref_analysis, clip_analysis = cache["ref_analysis"], cache["clip_analysis"]
     raw_analysis = cache["raw_analysis"]
+    edit_defaults = _edit_defaults(cache["params"])
+    st.session_state["cm_edit_defaults"] = edit_defaults
+    if st.session_state.pop("cm_reset_edits", False):
+        for key in ALL_EDIT_KEYS:
+            st.session_state.pop(key, None)
+        st.session_state.pop("cm_versions", None)
+        st.session_state.pop("cm_current_snapshot", None)
+    for key, value in edit_defaults.items():
+        st.session_state.setdefault(key, value)
+    st.session_state.setdefault("cm_global_strength", 100)
+    st.session_state.setdefault("cm_skin_protection", 65)
 
     if raw_analysis.looks_like_log and not profile.is_log:
         st.warning("Clip looks like LOG but a non-LOG profile is selected.")
@@ -306,13 +549,34 @@ def main() -> None:
     with panel_col:
         _label("Grade")
         g1, g2 = st.columns(2)
-        global_strength = g1.slider("Strength", 0, 100, 100) / 100.0
+        global_strength = g1.slider(
+            "Strength", 0, 100, key="cm_global_strength") / 100.0
         separate_skin = g2.toggle(
             "Separate skin", True, key="cm_separate_skin",
             help="Protect skin; match skin separately from surroundings.")
-        n1, n2 = st.columns(2)
-        noise_reduction = n1.slider("Noise reduction (Node 09)", 0, 100, 35)
-        sharpen = n2.slider("Sharpen (Node 09)", 0, 100, 25)
+        st.slider("Skin protection %", 0, 95,
+                  key="cm_skin_protection",
+                  help="How much saturation/color shifts are held back "
+                       "on skin. Check coverage with the Skin "
+                       "qualifier viewer mode.")
+        _label("Versions — save a look, flip to compare")
+        versions = st.session_state.get("cm_versions", {})
+        vcols = st.columns(3)
+        for col, letter in zip(vcols, "ABC"):
+            col.markdown(
+                f'<div class="cm-muted">Version {letter}'
+                f'{" · saved" if letter in versions else ""}</div>',
+                unsafe_allow_html=True)
+            b1, b2 = col.columns(2)
+            b1.button("Save", key=f"save_version_{letter}",
+                      on_click=_save_version, args=(letter,),
+                      use_container_width=True)
+            b2.button("Load", key=f"load_version_{letter}",
+                      on_click=_load_version, args=(letter,),
+                      disabled=letter not in versions,
+                      use_container_width=True)
+        st.button("Reset all adjustments", key="reset_all",
+                  on_click=_reset_all_edits)
         step_strength = {}
         with st.expander("Node strength"):
             for step in STEP_ORDER:
@@ -320,9 +584,7 @@ def main() -> None:
                     STEP_LABELS[step], 0, 100, 100,
                     key=f"st_{step}") / 100.0
 
-        params = copy.deepcopy(cache["params"])
-        params.finishing["noise_reduction"] = noise_reduction
-        params.finishing["sharpen"] = sharpen
+        params = _params_from_edits(cache["params"])
         scaled = scale_params(params, global_strength, step_strength,
                               {s: True for s in STEP_ORDER})
         values = _node_values(scaled, profile)
@@ -364,6 +626,17 @@ def main() -> None:
                     label_visibility="collapsed",
                     help=f"{label} on/off (bypass)")
 
+        st.session_state["cm_current_snapshot"] = {
+            "edits": {k: st.session_state[k] for k in ALL_EDIT_KEYS},
+            "global_strength": int(global_strength * 100),
+            "skin_protection": int(
+                st.session_state.get("cm_skin_protection", 65)),
+            "separate_skin": bool(separate_skin),
+            "step_strength": {
+                step: int(step_strength[step] * 100)
+                for step in STEP_ORDER},
+            "node_enabled": dict(node_enabled),
+        }
         final_img, is_final = render_cached(node_enabled)
         predicted, _ = render_cached({k: True for k in node_keys})
         off_labels = [node_labels[k] for k in node_keys
@@ -380,15 +653,12 @@ def main() -> None:
         st.session_state["cm_recipe"] = recipe
         card = recipe.cards[node_keys.index(selected)]
         st.markdown(
-            f'<div class="cm-detail"><h4>{node_labels[selected]}</h4>'
-            f'<div class="cm-muted">{node_plain[selected]}</div></div>',
+            f'<div class="cm-detail"><h4>{card.heading}</h4></div>',
             unsafe_allow_html=True)
-        st.markdown(f"**Type this in Resolve:** {card.instruction}")
-        st.markdown(
-            f'<div class="cm-muted">Reference: {card.reference_value}'
-            f'<br>Your clip: {card.clip_value}'
-            f'<br>Difference: {card.delta}'
-            f'<br>Why: {card.why}</div>', unsafe_allow_html=True)
+        _node_sliders(selected)
+        _render_card_simple(card, heading=False)
+        with st.expander("Why these numbers?"):
+            st.markdown(_why_html(card), unsafe_allow_html=True)
         idx = node_keys.index(selected)
 
         def upto(i, force_out):
@@ -418,9 +688,27 @@ def main() -> None:
         else:
             final_caption = "Final Rec.709"
         _label(final_caption)
+        viewer_mode = st.radio(
+            "Viewer mode", VIEWER_MODES, horizontal=True,
+            key="cm_viewer_mode", label_visibility="collapsed")
         st.markdown('<div class="cm-viewer">', unsafe_allow_html=True)
-        st.image(image_to_jpeg_bytes(final_img), use_container_width=True)
+        st.image(image_to_jpeg_bytes(viewer_image(final_img, viewer_mode)),
+                 use_container_width=True)
         st.markdown("</div>", unsafe_allow_html=True)
+        if viewer_mode == "False color":
+            st.markdown(f'<div class="cm-muted">{FALSE_COLOR_LEGEND}</div>',
+                        unsafe_allow_html=True)
+        elif viewer_mode == "Clipping":
+            st.markdown(
+                '<div class="cm-muted">Red = clipped highlights '
+                '(detail lost) · Blue = crushed blacks.</div>',
+                unsafe_allow_html=True)
+        elif viewer_mode == "Skin qualifier":
+            st.markdown(
+                '<div class="cm-muted">Green/color area = what skin '
+                'protection treats as skin. Faces should be covered; '
+                'background should stay gray.</div>',
+                unsafe_allow_html=True)
         s1, s2 = st.columns(2)
         s1.image(image_to_jpeg_bytes(ref_prev), caption="Reference",
                  use_container_width=True)
@@ -468,12 +756,11 @@ def main() -> None:
                             unsafe_allow_html=True)
     with st.expander("Full recipe — all 10 nodes"):
         for c in recipe.cards:
-            st.markdown(f"#### {c.node_label} — {c.title}")
-            st.markdown(f"**Do this:** {c.instruction}")
+            _render_card_simple(c)
             st.markdown(
-                f'<div class="cm-muted">Reference: {c.reference_value} · '
-                f'Your clip: {c.clip_value} · Difference: {c.delta}'
-                f'<br>Why: {c.why}</div>', unsafe_allow_html=True)
+                "<details><summary>Why these numbers?</summary>"
+                + _why_html(c) + "</details>",
+                unsafe_allow_html=True)
         _label("Node tree plan")
         for item in recipe.node_tree_plan:
             st.markdown(f"- {item}")

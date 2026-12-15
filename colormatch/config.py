@@ -114,6 +114,11 @@ RESOLVE_CONTRAST_DEFAULT = 1.0
 RESOLVE_PIVOT_DEFAULT = 0.435
 # Clamp the suggested contrast slope so one odd histogram cannot suggest
 # an extreme, destructive value.
+# Tonal curve matching (Node 04 custom curve): percentile differences
+# are damped by this strength and capped, so the curve bends tonal
+# shape gently instead of fighting exposure/contrast.
+CURVE_MATCH_STRENGTH = 0.25
+CURVE_MAX_OFFSET = 0.06
 MIN_CONTRAST_SLOPE = 0.55
 # 1.65, not higher: beyond this, contrast around a low pivot posterizes
 # 8-bit LOG skin gradients into visible bands before saturation even runs.

@@ -89,6 +89,15 @@ send it back with a note about what you clicked.
    toggles** above the preview to turn any node off and see the final
    image without it, like bypassing a node in Resolve. Adjust overall
    strength if the result looks too strong or too weak.
+   Click any node (01-10) to see its exact Resolve values and adjust
+   it with sliders (exposure, temperature/tint, contrast + custom
+   curve, shadows/highlights, saturation, split intensity, and Node 09
+   NR/sharpen/grain/glow/halation/vignette) — preview and recipe
+   update live. Save looks as Versions A/B/C and flip between them;
+   reset one node or all adjustments. Viewer modes above the final
+   image check exposure (False color), crushed/clipped detail
+   (Clipping), and skin-protection coverage (Skin qualifier, with a
+   Skin protection % slider in the Grade panel).
 4. **Apply the recipe in Resolve.** Create serial nodes in this order and
    label them: `01 CST In` → `02 Exposure` → `03 White Balance` →
    `04 Contrast` → `05 Highlights / Shadows` → `06 Saturation` →

@@ -60,6 +60,14 @@ class Params:
     wb_delta_ab: list[float] = field(default_factory=lambda: [0.0, 0.0])
     contrast_slope: float = 1.0
     contrast_pivot: float = config.RESOLVE_PIVOT_DEFAULT
+    # 5-point tonal curve offsets (blacks, shadows, mids, highlights,
+    # whites), display units; auto-estimated gently, user-editable in
+    # Node 04. Applied as a smooth curve, so it is LUT-representable.
+    curve_offsets: list[float] = field(
+        default_factory=lambda: [0.0] * 5)
+    # Fraction of a saturation increase held back on skin (0..0.95).
+    # User-editable "skin protection" strength (Phase 2).
+    skin_protection: float = config.SKIN_SATURATION_PROTECTION
     black_offset: float = 0.0
     white_gain: float = 1.0
     shadow_offset: float = 0.0
@@ -242,6 +250,18 @@ def estimate_params(ref: Analysis, clip: Analysis) -> Params:
             np.clip(slope, config.MIN_CONTRAST_SLOPE, config.MAX_CONTRAST_SLOPE)
         )
     p.contrast_pivot = float(np.clip(clip.median_luma_gamma, 0.1, 0.9))
+    # 3b. Tonal curve: gentle percentile-shape matching (blacks,
+    # shadows, mids, highlights, whites). Damped hard — exposure,
+    # contrast and highlights/shadows already do the heavy lifting;
+    # the curve only bends the remaining tonal shape toward the
+    # reference, like a colorist's custom curve after primaries.
+    p.curve_offsets = [
+        float(np.clip(
+            (ref.percentiles_gamma[pct] - clip.percentiles_gamma[pct])
+            * config.CURVE_MATCH_STRENGTH,
+            -config.CURVE_MAX_OFFSET, config.CURVE_MAX_OFFSET))
+        for pct in ("p5", "p25", "p50", "p75", "p95")
+    ]
 
     # 4. Black/white points and shadow/highlight offsets.
     p.black_offset = float(np.clip(ref.black_point - clip.black_point, -0.15, 0.15))
@@ -349,6 +369,17 @@ def estimate_params(ref: Analysis, clip: Analysis) -> Params:
         "clip_vignette_ratio": clip.vignette_ratio,
         "noise_reduction": config.DEFAULT_NOISE_REDUCTION,
         "sharpen": config.DEFAULT_SHARPEN,
+        # Film finishing amounts (0-100, Node 09 sliders). Defaults
+        # come from the reference heuristics above and stay low/off
+        # unless the reference clearly shows the effect.
+        "grain_amount": 25 if ref.grain_level > clip.grain_level
+        * config.GRAIN_SUGGEST_RATIO and ref.grain_level > 0.01 else 0,
+        "glow_amount": 20 if ref.glow_level - clip.glow_level
+        > config.GLOW_SUGGEST_DELTA else 0,
+        "halation_amount": 15 if ref.glow_level - clip.glow_level
+        > config.GLOW_SUGGEST_DELTA else 0,
+        "vignette_amount": 35 if clip.vignette_ratio
+        - ref.vignette_ratio > config.VIGNETTE_SUGGEST_DELTA else 0,
     }
     return p
 
@@ -378,6 +409,8 @@ def scale_params(
     out.wb_delta_ab = [v * s("white_balance") for v in p.wb_delta_ab]
     out.contrast_slope = mix(p.contrast_slope, 1.0, "contrast")
     out.contrast_pivot = p.contrast_pivot
+    out.curve_offsets = [v * s("contrast") for v in p.curve_offsets]
+    out.skin_protection = p.skin_protection
     hs = "highlights_shadows"
     out.black_offset = mix(p.black_offset, 0.0, hs)
     out.white_gain = mix(p.white_gain, 1.0, hs)
@@ -409,6 +442,29 @@ def _apply_exposure_wb(img, p: Params, do_exposure=True, do_wb=True):
 
 def _apply_contrast(img, p: Params):
     return (img - p.contrast_pivot) * p.contrast_slope + p.contrast_pivot
+
+
+CURVE_CENTERS = (0.05, 0.25, 0.50, 0.75, 0.95)
+
+
+def _curve_offset_map(lum: np.ndarray, offsets) -> np.ndarray:
+    """Smooth tonal-curve offset for each pixel's luma.
+
+    Gaussian basis over the 5 control points (blacks..whites), so
+    moving one point bends its zone without steps. Color-only, so
+    the exported LUT matches the preview.
+    """
+    if not any(abs(v) > 1e-6 for v in offsets):
+        return np.zeros_like(lum, dtype=np.float64)
+    out = np.zeros_like(lum, dtype=np.float64)
+    for center, offset in zip(CURVE_CENTERS, offsets):
+        out = out + offset * np.exp(-((lum - center) ** 2) / (2 * 0.16 ** 2))
+    return out
+
+
+def _apply_curve(img, p: Params):
+    lum = luma(np.clip(img, 0, 1))[..., None]
+    return img + _curve_offset_map(lum, p.curve_offsets)
 
 
 def _tone_weights(lum: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -443,7 +499,8 @@ def _apply_highlights_shadows(img, p: Params):
     return out
 
 
-def _apply_saturation(img, factor: float, skin_protection: bool = True):
+def _apply_saturation(img, factor: float, skin_protection: bool = True,
+                      protection_strength: float | None = None):
     """Saturation around luma, skin-aware and gamut-safe.
 
     Two safeguards against the posterized patches aggressive saturation
@@ -462,7 +519,9 @@ def _apply_saturation(img, factor: float, skin_protection: bool = True):
     deviation = img - lum
     factor_map = np.full(lum.shape[:2], float(factor), dtype=np.float64)
     if skin_protection and factor > 1.0:
-        protection = config.SKIN_SATURATION_PROTECTION
+        protection = (config.SKIN_SATURATION_PROTECTION
+                      if protection_strength is None
+                      else float(np.clip(protection_strength, 0.0, 0.95)))
         factor_map = 1.0 + (factor - 1.0) * (
             1.0 - protection * skin_weight(img))
     if factor > 1.0:
@@ -478,6 +537,7 @@ def _apply_saturation(img, factor: float, skin_protection: bool = True):
 
 
 def _apply_color_shifts(img, p: Params, skin_protection: bool = True):
+    # protection strength scales how much skin is held back (0..0.95)
     if all(abs(v) < 1e-6 for v in p.hue_shifts) and all(
         abs(v - 1.0) < 1e-6 for v in p.hue_sat_factors
     ):
@@ -496,7 +556,8 @@ def _apply_color_shifts(img, p: Params, skin_protection: bool = True):
     # Only affect reasonably colorful pixels.
     weight = np.clip((hsv[..., 1] - 0.08) / 0.25, 0.0, 1.0)
     if skin_protection:
-        weight = np.where(skin_mask(np.clip(img, 0, 1)), weight * 0.15, weight)
+        hold = float(np.clip(1.0 - 1.3 * p.skin_protection, 0.05, 1.0))
+        weight = np.where(skin_mask(np.clip(img, 0, 1)), weight * hold, weight)
     hsv2 = hsv.copy()
     hsv2[..., 0] = (hue + shift_map * weight) % 360.0
     hsv2[..., 1] = np.clip(hsv[..., 1] * (1.0 + (sat_map - 1.0) * weight), 0, 1)
@@ -559,37 +620,62 @@ def _sharpen(img: np.ndarray, amount: float) -> np.ndarray:
     return np.clip(x + detail * (1.6 * amount), 0, 1).astype(np.float32)
 
 
+def _finishing_amount(p: Params, name: str, legacy_default: float) -> float:
+    """0..1 amount for a film-finishing effect (Node 09 sliders).
+
+    New params carry explicit *_amount values (0-100); older saved
+    params only have the boolean suggestion flags, which map to a
+    gentle legacy amount so old presets still render sensibly.
+    """
+    if f"{name}_amount" in p.finishing:
+        return float(np.clip(p.finishing[f"{name}_amount"], 0, 100)) / 100.0
+    return legacy_default if p.finishing.get(name) else 0.0
+
+
 def _apply_finishing(img, p: Params):
     strength = float(p.finishing.get("strength", 1.0))
     if strength <= 0:
         return img
     # NR first (clean the grain the grade amplified), then sharpen
-    # real detail back. Both preview-only spatial ops; the recipe
-    # card gives Resolve equivalents and the LUT excludes them.
+    # real detail back. Spatial/display-side only; the recipe card
+    # gives Resolve equivalents and the LUT excludes all of Node 09.
     nr = float(p.finishing.get("noise_reduction", 0)) / 100.0 * strength
     sharp = float(p.finishing.get("sharpen", 0)) / 100.0 * strength
     img = _sharpen(_noise_reduce(img, nr), sharp)
-    out = img.astype(np.float64)
+    out = np.clip(img, 0, 1).astype(np.float64)
     h, w = img.shape[:2]
-    if p.finishing.get("vignette"):
+    vignette = _finishing_amount(p, "vignette", 0.35) * strength
+    if vignette > 0:
         yy, xx = np.mgrid[0:h, 0:w]
         dist = np.sqrt(((xx - w / 2) / max(w / 2, 1)) ** 2
                        + ((yy - h / 2) / max(h / 2, 1)) ** 2)
-        factor = 1.0 - 0.25 * strength * np.clip(dist - 0.6, 0, 1) ** 2
+        factor = 1.0 - 0.7 * vignette * np.clip(dist - 0.6, 0, 1) ** 2
         out = out * factor[..., None]
-    if p.finishing.get("glow"):
-        # Cheap glow: blur bright areas with a box filter via cumulative sums
-        # is overkill here; use downscale/upscale blur with numpy only.
-        small = np.clip(out, 0, 1)[::8, ::8]
-        glow = np.repeat(np.repeat(small, 8, axis=0), 8, axis=1)[:h, :w]
-        glow = np.clip(glow - 0.6, 0, None) ** 2
-        out = out + glow * 0.35 * strength
-    if p.finishing.get("grain"):
+    glow = _finishing_amount(p, "glow", 0.20) * strength
+    halation = _finishing_amount(p, "halation", 0.0) * strength
+    if glow > 0 or halation > 0:
+        # Bloom from bright areas only, blurred wide. Glow is neutral
+        # light spill; halation is the red/orange fringe film gives
+        # around highlights — same mask, warm-tinted and tighter.
+        bright = np.clip(out - 0.55, 0, None) ** 2
+        if glow > 0:
+            bloom = cv2.GaussianBlur(
+                bright.astype(np.float32), (0, 0), 12).astype(np.float64)
+            out = out + bloom * 0.9 * glow
+        if halation > 0:
+            fringe = cv2.GaussianBlur(
+                bright.max(axis=2).astype(np.float32),
+                (0, 0), 6).astype(np.float64)
+            tint = np.array([1.0, 0.32, 0.12])
+            out = out + fringe[..., None] * tint * 0.55 * halation
+    grain = _finishing_amount(p, "grain", 0.25) * strength
+    if grain > 0:
         rng = np.random.default_rng(12345)  # deterministic preview grain
-        noise = rng.normal(0.0, 0.02 * strength, (h, w, 1))
-        out = out + noise
-    return out.astype(np.float32)
-
+        noise = rng.normal(0.0, 0.08 * grain, (h, w, 1))
+        # Grain reads stronger in shadows/mids than in highlights.
+        lum = luma(np.clip(out, 0, 1))[..., None]
+        out = out + noise * (1.0 - 0.6 * lum)
+    return np.clip(out, 0, 1).astype(np.float32)
 
 def apply_params(
     img: np.ndarray,
@@ -608,12 +694,12 @@ def apply_params(
         elif step == "white_balance":
             out = _apply_exposure_wb(out, p, do_exposure=False, do_wb=True)
         elif step == "contrast":
-            out = _apply_contrast(out, p)
+            out = _apply_curve(_apply_contrast(out, p), p)
         elif step == "highlights_shadows":
             out = _apply_highlights_shadows(out, p)
         elif step == "saturation":
             out = _apply_saturation(out, p.saturation_factor,
-                                    skin_protection)
+                                    skin_protection, p.skin_protection)
         elif step == "color_shifts":
             out = _apply_color_shifts(out, p, skin_protection)
         elif step == "split_toning":
@@ -685,6 +771,10 @@ def apply_params_working(
             # (config.WORKING_CONTRAST_EXPONENT).
             slope = p.contrast_slope ** config.WORKING_CONTRAST_EXPONENT
             out = (out - p.contrast_pivot) * slope + p.contrast_pivot
+            lum = _display_luma_from_working(out)[..., None]
+            out = out + _curve_offset_map(
+                lum, [v * config.WORKING_OFFSET_SCALE
+                      for v in p.curve_offsets])
         elif step == "highlights_shadows":
             lum = _display_luma_from_working(out)[..., None]
             shadow_w, highlight_w = _tone_weights(lum)
@@ -700,7 +790,7 @@ def apply_params_working(
                 config.WORKING_SATURATION_SCALE
             factor_map = np.full(lum.shape[:2], float(eff_factor))
             if separate_skin and p.saturation_factor > 1.0:
-                protection = config.SKIN_SATURATION_PROTECTION
+                protection = float(np.clip(p.skin_protection, 0.0, 0.95))
                 factor_map = 1.0 + (eff_factor - 1.0) * (
                     1.0 - protection * _skin_weight_working(out, tone_mapping_out))
             if p.saturation_factor > 1.0:
@@ -739,8 +829,9 @@ def apply_params_working(
                 sat_map = sats[i0] * (1 - frac) + sats[i1] * frac
                 weight = np.clip((hsv[..., 1] - 0.08) / 0.25, 0.0, 1.0)
                 if separate_skin:
+                    hold = float(np.clip(1.3 * p.skin_protection, 0.0, 0.95))
                     weight = weight * (
-                        1.0 - 0.85 * _skin_weight_working(out, tone_mapping_out))
+                        1.0 - hold * _skin_weight_working(out, tone_mapping_out))
                 hsv2 = hsv.copy()
                 hsv2[..., 0] = (hue + shift_map * weight) % 360.0
                 hsv2[..., 1] = np.clip(
@@ -766,7 +857,7 @@ def apply_params_working(
 _STEP_FIELDS = {
     "exposure": ("exposure_stops",),
     "white_balance": ("wb_gains", "wb_delta_ab"),
-    "contrast": ("contrast_slope", "contrast_pivot"),
+    "contrast": ("contrast_slope", "contrast_pivot", "curve_offsets"),
     "highlights_shadows": ("black_offset", "white_gain",
                            "shadow_offset", "highlight_offset"),
     "saturation": ("saturation_factor",),
@@ -839,6 +930,11 @@ def _compose_residual(base: Params, residual: Params) -> Params:
         * residual.contrast_slope ** config.RESIDUAL_CONTRAST_STRENGTH,
         config.MIN_CONTRAST_SLOPE, config.MAX_CONTRAST_SLOPE))
     out.contrast_pivot = base.contrast_pivot
+    out.curve_offsets = [
+        float(np.clip(b + r * config.RESIDUAL_CONTRAST_STRENGTH,
+                      -0.10, 0.10))
+        for b, r in zip(base.curve_offsets, residual.curve_offsets)]
+    out.skin_protection = base.skin_protection
     hs = config.RESIDUAL_HIGHLIGHTS_SHADOWS_STRENGTH
     out.black_offset = float(np.clip(
         base.black_offset + residual.black_offset * hs, -0.15, 0.15))
