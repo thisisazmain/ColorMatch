@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass, field
 
+import cv2
 import numpy as np
 
 from . import config
@@ -346,6 +347,8 @@ def estimate_params(ref: Analysis, clip: Analysis) -> Params:
         "ref_glow": ref.glow_level, "clip_glow": clip.glow_level,
         "ref_vignette_ratio": ref.vignette_ratio,
         "clip_vignette_ratio": clip.vignette_ratio,
+        "noise_reduction": config.DEFAULT_NOISE_REDUCTION,
+        "sharpen": config.DEFAULT_SHARPEN,
     }
     return p
 
@@ -513,10 +516,59 @@ def _apply_split_toning(img, p: Params):
     )
 
 
+def _noise_reduce(img: np.ndarray, amount: float) -> np.ndarray:
+    """Edge-preserving NR: chroma smoothed harder than luma.
+
+    amount is 0..1 (slider/100). Bilateral filtering in YCrCb keeps
+    edges (hair, glasses, text) while flattening the color speckle
+    that dark 8-bit LOG + saturation produces. Blended by amount so
+    low values stay subtle and skin does not go waxy/plastic.
+    """
+    if amount <= 0:
+        return img
+    x = np.clip(img, 0, 1).astype(np.float32)
+    ycc = cv2.cvtColor(x, cv2.COLOR_RGB2YCrCb)
+    # Chroma: strong bilateral. Luma: gentler, smaller sigma.
+    chroma = np.stack([
+        cv2.bilateralFilter(
+            np.ascontiguousarray(ycc[..., c]), d=7,
+            sigmaColor=0.08 + 0.18 * amount, sigmaSpace=5)
+        for c in (1, 2)], axis=-1)
+    luma_ch = cv2.bilateralFilter(
+        np.ascontiguousarray(ycc[..., :1]), d=5,
+        sigmaColor=0.04 + 0.10 * amount, sigmaSpace=3)
+    cleaned = cv2.cvtColor(
+        np.concatenate([luma_ch[..., None], chroma], axis=-1), cv2.COLOR_YCrCb2RGB)
+    blend = min(1.0, 0.5 + 0.5 * amount)
+    return (x * (1 - blend) + cleaned * blend).astype(np.float32)
+
+
+def _sharpen(img: np.ndarray, amount: float) -> np.ndarray:
+    """Unsharp mask with a soft threshold so grain is not sharpened.
+
+    amount 0..1. Detail below the threshold (mostly noise) is
+    suppressed; real edges get a modest boost, capped to avoid halos.
+    """
+    if amount <= 0:
+        return img
+    x = np.clip(img, 0, 1).astype(np.float32)
+    blur = cv2.GaussianBlur(x, (0, 0), 1.0)
+    detail = x - blur
+    thresh = 0.012
+    detail = np.sign(detail) * np.maximum(np.abs(detail) - thresh, 0.0)
+    return np.clip(x + detail * (1.6 * amount), 0, 1).astype(np.float32)
+
+
 def _apply_finishing(img, p: Params):
     strength = float(p.finishing.get("strength", 1.0))
     if strength <= 0:
         return img
+    # NR first (clean the grain the grade amplified), then sharpen
+    # real detail back. Both preview-only spatial ops; the recipe
+    # card gives Resolve equivalents and the LUT excludes them.
+    nr = float(p.finishing.get("noise_reduction", 0)) / 100.0 * strength
+    sharp = float(p.finishing.get("sharpen", 0)) / 100.0 * strength
+    img = _sharpen(_noise_reduce(img, nr), sharp)
     out = img.astype(np.float64)
     h, w = img.shape[:2]
     if p.finishing.get("vignette"):
@@ -865,6 +917,18 @@ def _apply_guardrails(ref: Analysis, clip_working: np.ndarray,
             params.highlight_offset = float(np.clip(
                 params.highlight_offset - 0.02, -0.15, 0.15))
             continue
+        # Black-point guardrail: do not lift blacks into gray when
+        # the reference itself has deep blacks (the faded-final
+        # failure). Relative to ref p5, so a genuinely faded
+        # reference still allows a faded result.
+        if (predicted.percentiles_gamma.get("p5", 0.0)
+                > ref.percentiles_gamma.get("p5", 0.0)
+                + config.GUARDRAIL_BLACK_LIFT_MARGIN):
+            params.shadow_offset = float(np.clip(
+                params.shadow_offset - 0.02, -0.15, 0.15))
+            params.black_offset = float(np.clip(
+                params.black_offset - 0.01, -0.15, 0.15))
+            continue
         if predicted.crushed_fraction > ref.crushed_fraction + 0.15:
             params.shadow_offset = float(np.clip(
                 params.shadow_offset + 0.02, -0.15, 0.15))
@@ -899,7 +963,8 @@ def estimate_params_sequential(
     reference mood; with it the result closes much of the residual gap
     while every total stays inside the original safety caps. Finally,
     naturalness guardrails trim any destructive overshoot (clipping,
-    skin overexposure, crushing) the composed grade still contains.
+    skin overexposure, lifted-gray blacks vs a deep-black reference,
+    crushing) the composed grade still contains.
     """
     ref = analyze(ref_img, exclude_rect)
     clip_working = clip_working.astype(np.float32)

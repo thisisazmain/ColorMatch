@@ -126,12 +126,11 @@ def build_recipe(
             f"Gamma = {profile.resolve_input_gamma}, Output Color Space = "
             "DaVinci Wide Gamut, Output Gamma = DaVinci Intermediate. "
             f"Tone Mapping Method = {tone_mapping_in}, Gamut Mapping "
-            "Method = None. (ColorMatch's preview models DaVinci tone "
-            "mapping on BOTH CSTs, calibrated against a Resolve "
-            "CST-only export; if you set Tone Mapping = None here, set "
-            "it to None in the app too, or the preview will not match. "
-            "DaVinci tone mapping lifts blacks and desaturates — that "
-            "faded base look is expected, the grade nodes build on it.) "
+            "Method = None. (Recommended chain: Tone Mapping = "
+            "DaVinci on BOTH CSTs, matching your Resolve nodes — "
+            "that gives the contrasted converted base with deep "
+            "blacks and natural color. Keep the app selectors the "
+            "same as Resolve, or the preview will not match.) "
             "Leave Apply Forward/Inverse OOTF off. Project Settings > "
             "Color Management: Color Science = DaVinci YRGB (NOT color "
             "managed) so Resolve does not add its own transforms on top "
@@ -370,25 +369,47 @@ def build_recipe(
     if fin.get("vignette"):
         suggestions.append("add a vignette (Color page vignette tool or a "
                            "power window) in a parallel node")
+    nr = float(fin.get("noise_reduction", 35))
+    sharp = float(fin.get("sharpen", 25))
     cards.append(Card(
         node_label="08 Finishing (parallel, optional)",
-        title="Finishing suggestions",
+        title="Noise reduction + sharpen + finishing",
         reference_value=(
             f"grain {fin.get('ref_grain', 0):.3f}, glow {fin.get('ref_glow', 0):.3f}, "
             f"edge/center {fin.get('ref_vignette_ratio', 1):.2f}"),
         clip_value=(
             f"grain {fin.get('clip_grain', 0):.3f}, glow {fin.get('clip_glow', 0):.3f}, "
             f"edge/center {fin.get('clip_vignette_ratio', 1):.2f}"),
-        delta="; ".join(suggestions) if suggestions else "no strong finishing differences detected",
+        delta=(f"noise reduction {nr:.0f}/100, sharpen {sharp:.0f}/100"
+               + ("; " + "; ".join(suggestions) if suggestions else "")),
         instruction=(
-            ("In a parallel node: " + "; ".join(suggestions) + ". "
-             "Use the parallel mixer's key/output gain to dial the amount.")
-            if suggestions else
-            "No grain/glow/vignette difference was confidently detected. "
-            "Add finishing by eye if the reference clearly has it."
+            f"Noise reduction {nr:.0f}/100 and sharpen {sharp:.0f}/100 "
+            "are in the app preview (Node 08) but are NOT in the LUT "
+            "(a LUT is color-only). In Resolve: CST does not denoise "
+            "or sharpen by itself. For NR, use the Color page Motion "
+            "Effects / Noise Reduction controls if your free Resolve "
+            "shows them (spatial NR is limited/Studio-gated in some "
+            "versions — if it is locked, use a mild Blur in a parallel "
+            "node mixed low, or denoise before grading); start around "
+            f"Chroma {nr * 0.5:.0f}, Luma {nr * 0.25:.0f} and stop "
+            "before skin looks waxy. Then sharpen gently: Color page "
+            "Blur/Sharpen or Effects > Resolve FX > Sharpen, radius "
+            f"small, amount about {sharp:.0f}/100, checking hair/"
+            "glasses edges for halos. "
+            + (("Also, in a parallel node: " + "; ".join(suggestions)
+                + ". Use the parallel mixer's key/output gain to dial "
+                  "the amount.") if suggestions else
+               "No grain/glow/vignette difference was confidently "
+               "detected; add those by eye only if the reference "
+               "clearly has them.")
         ),
-        why="Finishing sits in a parallel node so it can be mixed or "
-            "removed without disturbing the grade underneath.",
+        why="Dark 8-bit LOG grain gets amplified by contrast and "
+            "saturation, so the graded preview looks noisier than a "
+            "CST-only export (whose H.264 compression also smooths "
+            "color grain). Gentle NR before sharpening cleans color "
+            "speckle while keeping real detail; finishing sits in a "
+            "parallel node so it can be mixed or removed without "
+            "disturbing the grade underneath.",
     ))
 
     # --- 99 CST Out ----------------------------------------------------------
@@ -422,7 +443,8 @@ def build_recipe(
         "Serial chain: 00 CST In -> 01 Exposure -> 02 White Balance -> "
         "03 Contrast -> 04 Highlights/Shadows -> 05 Saturation -> "
         "06 Color Shifts -> 07 Split Toning -> 99 CST Out.",
-        "Parallel node: 08 Finishing (grain/glow/vignette) branches from "
+        "Parallel node: 08 Finishing (noise reduction + sharpen + "
+        "grain/glow/vignette) branches from "
         "after 07 Split Toning and mixes back before 99 CST Out.",
         "Optional shortcut: the exported .cube LUT now lives in the "
         "DWG/Intermediate working space — apply it in ONE node between "

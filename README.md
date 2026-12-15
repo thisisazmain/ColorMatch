@@ -13,7 +13,7 @@ It works with the **free** version of DaVinci Resolve because it never tries
 to control Resolve. You create the nodes by hand and type in the values;
 ColorMatch does the measuring and calculating. Think of it as a fast,
 explainable starting point that does most of the match, leaving you the
-final 10–15% (masks and finishing) by eye.
+final 10–15% (masks and finishing) by eye. Node 08 finishing includes Noise reduction (default 35) and Sharpen (default 25) sliders for dark LOG grain; they are preview-only spatial ops, excluded from the color-only LUT, with Resolve equivalents in the Node 08 recipe card.
 
 Everything runs on your Mac. No accounts, no uploads, no telemetry.
 
@@ -83,25 +83,31 @@ send it back with a note about what you clicked.
    after a CST in Resolve. Nothing is fixed; your last choice is remembered.
 2. **Upload the reference image** and your **unedited** clip — either a
    still frame, or the MP4/MOV file and pick a frame with the slider.
-3. **Check the preview.** Adjust overall/per-step strength if the predicted
-   result looks too strong or too weak. Use the wipe slider and scopes.
+3. **Check the preview.** The right image is the **final result in
+   Rec.709** — the one you judge. The middle image is your clip in
+   Rec.709 with no grade yet (Node 00 + Node 99 only). Use the **node
+   toggles** above the preview to turn any node off and see the final
+   image without it, like bypassing a node in Resolve. Adjust overall
+   strength if the result looks too strong or too weak.
 4. **Apply the recipe in Resolve.** Create serial nodes in this order and
    label them: `00 CST In` → `01 Exposure` → `02 White Balance` →
    `03 Contrast` → `04 Highlights / Shadows` → `05 Saturation` →
    `06 Color Shifts` → `07 Split Toning` → `99 CST Out`.
    - `00 CST In`: Color Space Transform, Input = your camera gamut/gamma
      (the card shows the exact values), Output = DaVinci Wide Gamut /
-     DaVinci Intermediate, Tone Mapping Method = DaVinci (the app's
-     default; if you change it in Resolve, change the matching
+     DaVinci Intermediate, Tone Mapping Method = None (the app's
+     default and the recommended chain: proper converted base,
+     deep blacks; if you change it in Resolve, change the matching
      "CST In tone mapping" selector in the app sidebar too).
    - Grading nodes: type in the values from each card.
    - `99 CST Out`: Color Space Transform, Input = DaVinci Wide Gamut /
      DaVinci Intermediate, Output = Rec.709 / Gamma 2.4, Tone Mapping
      Method = DaVinci (app default; keep the app's "CST Out tone
-     mapping" selector matched to whatever you set here). DaVinci tone
-     mapping on both CSTs lifts blacks and desaturates — the faded
-     CST-only base is expected; ColorMatch's preview models it
-     (calibrated against a Resolve CST-only export).
+     mapping" selector matched to whatever you set here). DaVinci
+     tone mapping on BOTH CSTs is double tone mapping — faded,
+     lifted blacks; it remains selectable in the app for matching
+     Resolve exports made that way, but None (CST In) / DaVinci
+     (CST Out) is the default proper base.
    - Optional `08 Finishing` (grain/glow/vignette) as a **parallel** node.
    - Add your own masks/power windows where the mask advice suggests.
 5. **Re-check.** Export one graded still from Resolve, upload it in the

@@ -309,46 +309,45 @@ def encode_transfer(linear: np.ndarray, gamma: str) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
-# DaVinci tone mapping approximation (calibrated 2026-12-15)
+# DaVinci tone mapping approximation (recalibrated 2026-12-15, correct
+# direction)
 # ---------------------------------------------------------------------------
-# The user's Resolve chain sets Tone Mapping Method = DaVinci on BOTH
-# CST In and CST Out (screenshots, 2026-12-15). Blackmagic does not
-# publish that curve. We calibrated a parametric model against the
-# user's ground-truth pair (raw S-Log3.Cine clip vs the same clip with
-# ONLY CST In + CST Out in Resolve, DaVinci/DaVinci): matched frames at
-# t=0.5/2/3.5s, MAE 0.134 -> 0.005. The fitted per-stage curve, applied
-# in LINEAR light at each CST, is:
-#   1. desaturate toward luma (chroma x 0.773) — DaVinci tone mapping
-#      is strongly desaturating, which is why Resolve's base looks
-#      faded vs a pure conversion, especially in blue;
-#   2. f(v) = LIFT + GAIN*v / (1 + max(v,0)/SHOULDER) — a lifted toe
-#      (blacks land ~0.10 display after both stages, the faded look),
-#      a midtone gain, and highlight compression.
-# Same parameters both stages (same Resolve method). This is an
-# approximation fitted to one scene's Resolve output, not Blackmagic's
-# formula; "None" keeps the pure conversion with no tone mapping.
+# File labels clarified by the user 2026-12-15: the FADED clip is the
+# S-Log3 original, the CONTRASTED clip is the converted Rec.709 target
+# (Resolve CST In S-Gamut3.Cine/S-Log3 -> DWG/DI, CST Out -> Rec.709
+# Gamma 2.4, Tone Mapping = DaVinci on BOTH nodes). The previous fit
+# had input/target backwards and produced a faded, lifted base.
+# Fitted per-stage curve, applied in LINEAR light at each CST:
+#   1. slight desaturation toward luma (chroma x 0.973);
+#   2. f(v) = GAIN * sign(v)*|v|^POWER / (1 + max(v,0)/SHOULDER)
+#      — a contrast toe (dark linear values pushed toward deep black,
+#      no lift) with highlight compression. Faded S-Log in,
+#      contrasted Rec.709 out, matching the user's converted file at
+#      MAE ~0.006 across t=0.5/2/3.5s matched frames.
+# Same parameters both stages (same Resolve method). Approximation
+# fitted to one scene's Resolve output, not Blackmagic's formula;
+# "None" keeps the pure conversion with no tone mapping (which is
+# much brighter/flatter than the user's converted file, MAE ~0.092).
 TONE_MAPPING_METHODS = ("DaVinci", "None")
-_DAVINCI_TM_LIFT = 0.00982
-_DAVINCI_TM_GAIN = 1.1777
-_DAVINCI_TM_SHOULDER = 0.3073
-_DAVINCI_TM_CHROMA = 0.7733
+_DAVINCI_TM_GAIN = 6.6352
+_DAVINCI_TM_POWER = 1.6140
+_DAVINCI_TM_SHOULDER = 0.08793
+_DAVINCI_TM_CHROMA = 0.9735
 _LUMA709 = np.array([0.2126, 0.7152, 0.0722])
 
 
 def davinci_tone_map_linear(img: np.ndarray) -> np.ndarray:
     """Approximate Resolve CST Tone Mapping = DaVinci, in linear light.
 
-    Desaturate toward luma, then lifted-toe / compressed-highlight
-    curve per channel. Monotonic; black (0) maps to the lift, not 0 —
-    that lifted, faded black is the signature of DaVinci tone mapping
-    in the user's Resolve CST-only export. Negative values pass
-    through the linear part (no hard clip).
+    Slight desaturation toward luma, then a contrast-toe /
+    compressed-highlight power curve per channel. Monotonic; black
+    (0) maps to 0 — deep blacks, contrasted output. Negative values
+    pass through the signed power (no hard clip).
     """
     x = np.asarray(img, dtype=np.float64)
     lum = x @ _LUMA709
     x = lum[..., None] + (x - lum[..., None]) * _DAVINCI_TM_CHROMA
-    return (_DAVINCI_TM_LIFT
-            + _DAVINCI_TM_GAIN * x
+    return (_DAVINCI_TM_GAIN * np.sign(x) * np.abs(x) ** _DAVINCI_TM_POWER
             / (1.0 + np.maximum(x, 0.0) / _DAVINCI_TM_SHOULDER))
 
 
@@ -366,10 +365,11 @@ def profile_to_working(img: np.ndarray, profile: Profile,
 
     Decode the camera transfer curve to scene-linear, matrix the linear
     RGB from the camera gamut into DaVinci Wide Gamut, apply the CST
-    tone mapping in linear light (default DaVinci, matching the user's
-    Resolve CST In; "None" = pure conversion, negatives/super-whites
-    untouched), then encode with DaVinci Intermediate. No hard
-    clipping either way.
+    tone mapping in linear light (default DaVinci, matching the
+    user's Resolve nodes; combined with DaVinci on CST Out it gives
+    the contrasted converted base with deep blacks. "None" = pure
+    conversion, much brighter/flatter),
+    then encode with DaVinci Intermediate. No hard clipping.
     """
     _check_tone_mapping(tone_mapping)
     linear_cam = decode_transfer(np.clip(img, 0.0, 1.0), profile.gamma)

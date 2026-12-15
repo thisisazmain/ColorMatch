@@ -26,8 +26,10 @@ def generate_cube_lut(
     """Return .cube file text applying `params` in working space.
 
     `intensity` blends the result with the identity LUT (0 = no change,
-    1 = full pipeline). Grain/glow/vignette are spatial effects and
-    cannot live in a LUT, so they are excluded. Output values are
+    1 = full pipeline). Noise reduction, sharpening and
+    grain/glow/vignette are spatial effects and cannot live in a
+    color-only LUT, so they are excluded — apply them in Resolve
+    per the Node 08 recipe card. Output values are
     clipped to the .cube 0..1 domain; the recipe nodes remain the
     recommended editable path for values outside it.
     """
@@ -45,7 +47,8 @@ def generate_cube_lut(
         f'TITLE "{title}"',
         f"# Apply BETWEEN CST In (Tone Mapping = {tone_mapping_in}) and "
         f"CST Out (Tone Mapping = {tone_mapping_out}); the LUT itself "
-        "contains only the grade nodes, not the CSTs.",
+        "contains only the color grade nodes, not the CSTs and not "
+        "Node 08 noise reduction/sharpening (spatial, preview-only).",
         f"LUT_3D_SIZE {size}",
         "DOMAIN_MIN 0.0 0.0 0.0",
         "DOMAIN_MAX 1.0 1.0 1.0",

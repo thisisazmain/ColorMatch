@@ -271,6 +271,11 @@ GUARDRAIL_MAX_PASSES = 3
 GUARDRAIL_CLIP_FRACTION_LIMIT = 0.02      # >2% channel-clipped = trim
 GUARDRAIL_SKIN_LUMA_LIMIT = 0.80          # median skin gamma luma cap
 GUARDRAIL_EXPOSURE_TRIM_STOPS = 0.15
+# Black-point guardrail (v1.7): the predicted p5 must not sit more
+# than this far above the reference p5. A faded reference (its own
+# p5 already lifted) legitimately allows lifted blacks, because the
+# limit is relative to ref p5; a deep-black reference does not.
+GUARDRAIL_BLACK_LIFT_MARGIN = 0.06
 
 # ---------------------------------------------------------------------------
 # Finishing heuristics (grain / glow / vignette suggestions)
@@ -324,6 +329,13 @@ REC709_STRONG_HIGHLIGHT = 0.88
 REC709_STRONG_BLACK = 0.03
 
 # ---------------------------------------------------------------------------
+# Finishing (Node 08) spatial defaults, 0-100 slider units. Dark 8-bit
+# LOG grain is amplified by contrast/saturation, so a gentle default NR
+# plus mild sharpening reads closer to a Resolve export (whose H.264
+# compression smooths chroma grain). Preview-only: not in the LUT.
+DEFAULT_NOISE_REDUCTION = 35
+DEFAULT_SHARPEN = 25
+
 # LUT export
 # ---------------------------------------------------------------------------
 LUT_SIZE = 33  # 33-point .cube, standard for Resolve
