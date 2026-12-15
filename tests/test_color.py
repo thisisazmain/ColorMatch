@@ -50,7 +50,7 @@ def test_profile_round_trip_gray_and_color():
         profile = PROFILES[key]
         log_img = rec709_to_profile(img, profile)
         assert log_img.max() <= 1.0 and log_img.min() >= 0.0
-        back = profile_to_rec709(log_img, profile)
+        back = profile_to_rec709(log_img, profile, 'None', 'None')
         # Gray must come back neutral and close to the original.
         assert np.allclose(back[2, 2], [0.45, 0.45, 0.45], atol=0.02)
         assert np.allclose(back[0, 0], [0.7, 0.3, 0.2], atol=0.05)
@@ -61,13 +61,15 @@ def test_slog3_frame_looks_flat_before_conversion_and_normal_after():
     scene = rng.uniform(0.05, 0.85, (64, 64, 3)).astype(np.float32)
     profile = PROFILES["sony_slog3_cine"]
     log_img = rec709_to_profile(scene, profile)
-    converted = profile_to_rec709(log_img, profile)
+    converted = profile_to_rec709(log_img, profile, 'None', 'None')
     # LOG signal is compressed into a narrow band; converted is not.
     assert log_img.std() < converted.std()
     assert np.abs(converted.mean() - scene.mean()) < 0.08
 
 
-def test_rec709_profile_is_passthrough():
-    img = np.random.default_rng(1).uniform(0, 1, (8, 8, 3)).astype(np.float32)
-    out = profile_to_rec709(img, PROFILES["already_rec709"])
-    assert np.allclose(out, img)
+def test_rec709_profile_is_near_identity():
+    # CST In+Out for an already-Rec.709 profile must be (near-)identity:
+    # only the CST Out highlight shoulder may bend near-white values.
+    img = np.random.default_rng(1).uniform(0, 0.9, (8, 8, 3)).astype(np.float32)
+    out = profile_to_rec709(img, PROFILES["already_rec709"], 'None', 'None')
+    assert np.allclose(out, img, atol=0.01)

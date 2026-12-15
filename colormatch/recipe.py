@@ -103,6 +103,8 @@ def build_recipe(
     camera_model: str,
     mask_advice: list[str] | None = None,
     calibration: dict[str, float] | None = None,
+    tone_mapping_in: str = "DaVinci",
+    tone_mapping_out: str = "DaVinci",
 ) -> Recipe:
     cal = calibration or {}
 
@@ -123,10 +125,27 @@ def build_recipe(
             f"Color Space = {profile.resolve_input_color_space}, Input "
             f"Gamma = {profile.resolve_input_gamma}, Output Color Space = "
             "DaVinci Wide Gamut, Output Gamma = DaVinci Intermediate. "
-            "Leave tone/gamut mapping at their defaults to start."
+            f"Tone Mapping Method = {tone_mapping_in}, Gamut Mapping "
+            "Method = None. (ColorMatch's preview models DaVinci tone "
+            "mapping on BOTH CSTs, calibrated against a Resolve "
+            "CST-only export; if you set Tone Mapping = None here, set "
+            "it to None in the app too, or the preview will not match. "
+            "DaVinci tone mapping lifts blacks and desaturates — that "
+            "faded base look is expected, the grade nodes build on it.) "
+            "Leave Apply Forward/Inverse OOTF off. Project Settings > "
+            "Color Management: Color Science = DaVinci YRGB (NOT color "
+            "managed) so Resolve does not add its own transforms on top "
+            "of these CST nodes. Also check Clip Attributes > Data "
+            "Levels: camera MP4/MOV is usually Video (limited) range — "
+            "if it is set to Full, the CST result will look washed out "
+            "or crushed compared with this app."
         ),
         why="This converts your camera footage into Resolve's wide working "
-            "space so every grading node after it behaves consistently.",
+            "space so every grading node after it behaves consistently. "
+            "ColorMatch's preview now grades in this same DWG/Intermediate "
+            "space; use the app's stage check ('CST In only' / 'CST "
+            "In+Out, no grade') to compare against Resolve with only "
+            "these CST nodes enabled — they should look very close.",
     ))
 
     # --- 01 Exposure -----------------------------------------------------
@@ -234,7 +253,7 @@ def build_recipe(
     # --- 05 Saturation ----------------------------------------------------
     sat_factor = params.saturation_factor
     resolve_sat = config.RESOLVE_SATURATION_DEFAULT * (
-        sat_factor ** const("SATURATION_EXPONENT"))
+        1.0 + (sat_factor - 1.0) * const("SATURATION_EXPONENT"))
     cards.append(Card(
         node_label="05 Saturation",
         title="Saturation",
@@ -317,7 +336,19 @@ def build_recipe(
             f"{params.split_shadow_tint[2]:+.3f}); highlight RGB offset about "
             f"({params.split_highlight_tint[0]:+.3f}, {params.split_highlight_tint[1]:+.3f}, "
             f"{params.split_highlight_tint[2]:+.3f}). Small moves; split "
-            "toning is seasoning, not the meal."
+            "toning is seasoning, not the meal. "
+            + (
+                "Skin is matched separately from the surroundings: in a "
+                "parallel node, qualify the skin (HSL qualifier), and "
+                f"apply a gentle skin-only tint of about RGB "
+                f"({params.skin_tint[0]:+.3f}, {params.skin_tint[1]:+.3f}, "
+                f"{params.skin_tint[2]:+.3f}) via the Gamma/Gain wheels, "
+                "so faces move toward the reference's skin without "
+                "dragging the background with them. The preview and LUT "
+                "already include this skin separation."
+                if any(abs(v) > 0.004 for v in params.skin_tint) else
+                "Skin already sits close to the reference's skin cast, "
+                "so no separate skin tint is suggested.")
         ),
         why="Separate shadow/highlight color casts are a big part of film "
             "looks (e.g. teal shadows, warm highlights). When both "
@@ -371,9 +402,16 @@ def build_recipe(
             "Add a Color Space Transform effect to this last node. Set "
             "Input Color Space = DaVinci Wide Gamut, Input Gamma = "
             "DaVinci Intermediate, Output Color Space = Rec.709, Output "
-            "Gamma = Gamma 2.4. Tone Mapping Method = DaVinci and Gamut "
-            "Mapping Method = Saturation Compression are good starting "
-            "points; adjust if highlights clip harshly."
+            f"Gamma = Gamma 2.4. Tone Mapping Method = {tone_mapping_out}. "
+            "Gamut Mapping Method = "
+            "Saturation Compression if your Resolve shows it (smoothly "
+            "compresses out-of-Rec.709 color instead of clipping it "
+            "into flat patches); if the control is not shown, leave the "
+            "default. Leave Max Input/Output Luminance at defaults and "
+            "Apply Forward/Inverse OOTF off. These are the settings "
+            "ColorMatch's preview model assumes — different tone/gamut "
+            "mapping here is the most common reason Resolve looks "
+            "different from the app preview."
         ),
         why="Converts the wide working space back to your Rec.709 Gamma 2.4 "
             "delivery space. Nothing should come after this node except "
@@ -386,6 +424,12 @@ def build_recipe(
         "06 Color Shifts -> 07 Split Toning -> 99 CST Out.",
         "Parallel node: 08 Finishing (grain/glow/vignette) branches from "
         "after 07 Split Toning and mixes back before 99 CST Out.",
+        "Optional shortcut: the exported .cube LUT now lives in the "
+        "DWG/Intermediate working space — apply it in ONE node between "
+        "00 CST In and 99 CST Out instead of nodes 01-07 (less "
+        "editable, same look). Do not apply it after CST Out.",
+        "Stage check: disable nodes 01-08 to see CST In+Out only; "
+        "compare with the app's stage-check preview before grading.",
         "Label each node exactly as the card title so future-you can read "
         "the tree. Disable nodes one at a time to check each step's effect.",
         "Masks/power windows are yours to add (ColorMatch cannot create "

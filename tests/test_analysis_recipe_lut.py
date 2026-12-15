@@ -114,7 +114,7 @@ def test_recipe_slog2_uses_s_gamut():
 def test_lut_format_and_identity():
     text = generate_cube_lut(Params(), size=33)
     lines = [ln for ln in text.splitlines() if ln and not ln.startswith(
-        ("TITLE", "LUT_3D_SIZE", "DOMAIN"))]
+        ("TITLE", "LUT_3D_SIZE", "DOMAIN", "#"))]
     assert "LUT_3D_SIZE 33" in text
     assert len(lines) == 33 ** 3
     first = [float(v) for v in lines[0].split()]

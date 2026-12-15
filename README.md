@@ -91,10 +91,17 @@ send it back with a note about what you clicked.
    `06 Color Shifts` → `07 Split Toning` → `99 CST Out`.
    - `00 CST In`: Color Space Transform, Input = your camera gamut/gamma
      (the card shows the exact values), Output = DaVinci Wide Gamut /
-     DaVinci Intermediate.
+     DaVinci Intermediate, Tone Mapping Method = DaVinci (the app's
+     default; if you change it in Resolve, change the matching
+     "CST In tone mapping" selector in the app sidebar too).
    - Grading nodes: type in the values from each card.
    - `99 CST Out`: Color Space Transform, Input = DaVinci Wide Gamut /
-     DaVinci Intermediate, Output = Rec.709 / Gamma 2.4.
+     DaVinci Intermediate, Output = Rec.709 / Gamma 2.4, Tone Mapping
+     Method = DaVinci (app default; keep the app's "CST Out tone
+     mapping" selector matched to whatever you set here). DaVinci tone
+     mapping on both CSTs lifts blacks and desaturates — the faded
+     CST-only base is expected; ColorMatch's preview models it
+     (calibrated against a Resolve CST-only export).
    - Optional `08 Finishing` (grain/glow/vignette) as a **parallel** node.
    - Add your own masks/power windows where the mask advice suggests.
 5. **Re-check.** Export one graded still from Resolve, upload it in the
@@ -105,13 +112,14 @@ send it back with a note about what you clicked.
 
 ### Using the LUT instead of the recipe
 
-The exported `.cube` LUT works in Rec.709 Gamma 2.4 space, so in Resolve
-apply it in a node **after** `99 CST Out` (keep the two CST nodes). To make
+The exported `.cube` LUT works in the DaVinci Wide Gamut / Intermediate
+working space, so in Resolve apply it in a node **between** `00 CST In`
+and `99 CST Out` (keep the two CST nodes). To make
 Resolve see the LUT file: in Resolve, open **Settings (gear icon) → Color
 Management → Open LUT Folder** (or right-click the LUTs panel → Open File
 Location), copy `colormatch.cube` into that folder, then right-click the
 LUTs panel and choose **Refresh**. The LUT then appears in the LUTs list;
-drag it onto a node after CST Out. The recipe is still recommended for
+drag it onto a node between CST In and CST Out. The recipe is still recommended for
 real work because each step stays editable; the LUT is a fast shortcut.
 
 ---

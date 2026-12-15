@@ -17,9 +17,12 @@ import streamlit as st
 
 from colormatch import config
 from colormatch.analysis import analyze
-from colormatch.color import DEFAULT_PROFILE_KEY, PROFILES, profile_to_rec709
+from colormatch.color import (DEFAULT_PROFILE_KEY, PROFILES,
+                              profile_to_working, working_to_rec709)
+from colormatch.diagnostics import grade_health
 from colormatch.io import (
     analysis_image,
+    downscale_float,
     extract_video_frame,
     image_to_png_bytes,
     load_image_bytes,
@@ -29,6 +32,7 @@ from colormatch.io import (
 from colormatch.lut import generate_cube_lut
 from colormatch.masks import residual_grid_advice
 from colormatch.pipeline import (STEP_LABELS, STEP_ORDER, apply_params,
+                                 apply_params_working,
                                  estimate_params_sequential, scale_params)
 from colormatch.recheck import recheck_advice
 from colormatch.recipe import build_recipe
@@ -77,7 +81,7 @@ def cached_video_frame(data: bytes, when: float, suffix: str) -> np.ndarray:
 def main() -> None:
     st.set_page_config(page_title="ColorMatch", layout="wide")
     st.title("🎨 ColorMatch")
-    st.caption("Version 1.3 — skin-safe saturation + stronger reference match")
+    st.caption("Version 1.4 — true CST In/Out working space, stage check + grade health")
     st.caption(
         "Match a reference look to your clip, one DaVinci Resolve node at a "
         "time. This is a fast, explainable starting point — not an exact "
@@ -119,6 +123,16 @@ def main() -> None:
                  "this clip was actually shot in.",
         )
         profile = PROFILES[profile_key]
+        tone_mapping_in = st.selectbox(
+            "CST In tone mapping (match your Resolve node)",
+            ["DaVinci", "None"], index=0,
+            help="Tone Mapping Method on your 00 CST In node in Resolve. "
+                 "DaVinci lifts blacks and desaturates (faded base); "
+                 "the app preview models whichever you pick.")
+        tone_mapping_out = st.selectbox(
+            "CST Out tone mapping (match your Resolve node)",
+            ["DaVinci", "None"], index=0,
+            help="Tone Mapping Method on your 99 CST Out node in Resolve.")
         st.caption(
             f"Resolve CST In will be: {profile.resolve_input_color_space} / "
             f"{profile.resolve_input_gamma} → DaVinci Wide Gamut / "
@@ -129,8 +143,12 @@ def main() -> None:
 
         st.header("Strength")
         global_strength = st.slider("Overall strength", 0, 100, 100) / 100.0
-        skin_protection = st.toggle(
-            "Protect skin tones (saturation + color shifts)", True)
+        separate_skin = st.toggle(
+            "Separate skin from surroundings (protect + match skin "
+            "separately)", True,
+            help="Skin is protected from global saturation/hue shifts "
+                 "and nudged toward the reference's skin cast, while "
+                 "the surroundings follow the global grade.")
         step_enabled, step_strength = {}, {}
         with st.expander("Per-step controls"):
             for step in STEP_ORDER:
@@ -218,14 +236,18 @@ def main() -> None:
         return
 
     # Convert clip to Rec.709-like space; reference is assumed display-ready.
-    clip_709 = profile_to_rec709(preview_image(clip_img_raw), profile)
+    # Two-stage CST model: clip -> DWG/DI working space (CST In),
+    # grade there, render through CST Out model for display/analysis.
+    # Reference is assumed display-ready Rec.709.
+    clip_raw_prev = preview_image(clip_img_raw)
+    clip_working = profile_to_working(clip_raw_prev, profile, tone_mapping_in)
+    clip_base = working_to_rec709(clip_working, tone_mapping_out)  # CST In+Out
     ref_prev = preview_image(ref_img)
-    clip_analysis = analyze(analysis_image(clip_709), exclude_rect)
+    clip_analysis = analyze(analysis_image(clip_base), exclude_rect)
     ref_analysis = analyze(analysis_image(ref_prev), exclude_rect)
 
     # Profile mismatch warnings (advice only, never silent changes).
-    raw_analysis = analyze(analysis_image(preview_image(clip_img_raw)),
-                           exclude_rect)
+    raw_analysis = analyze(analysis_image(clip_raw_prev), exclude_rect)
     if raw_analysis.looks_like_log and not profile.is_log:
         st.warning(
             "Your clip frame looks like LOG (flat, lifted blacks, washed "
@@ -247,45 +269,112 @@ def main() -> None:
         )
 
     params = estimate_params_sequential(
-        analysis_image(ref_prev), analysis_image(clip_709), exclude_rect,
-        skin_protection)
+        analysis_image(ref_prev),
+        downscale_float(clip_working, config.ANALYSIS_MAX_DIM),
+        exclude_rect, separate_skin, tone_mapping_out)
     scaled = scale_params(params, global_strength, step_strength, step_enabled)
-    predicted = apply_params(clip_709, scaled, skin_protection)
+    graded_working = apply_params_working(clip_working, scaled, separate_skin,
+                                         tone_mapping_out=tone_mapping_out)
+    predicted = working_to_rec709(graded_working, tone_mapping_out)
+    # Finishing is spatial/display-side: applied after CST Out.
+    if step_enabled.get("finishing", True):
+        predicted = apply_params(
+            predicted,
+            scale_params(scaled, 1.0, {}, {"exposure": False,
+                         "white_balance": False, "contrast": False,
+                         "highlights_shadows": False, "saturation": False,
+                         "color_shifts": False, "split_toning": False}),
+            separate_skin, upto_step="finishing")
+    predicted_analysis = analyze(analysis_image(predicted), exclude_rect)
     mask_advice = residual_grid_advice(
         analysis_image(ref_prev), analysis_image(predicted))
 
     # ------------------------------------------------------------------
-    # Preview
+    # Preview + stage check
     # ------------------------------------------------------------------
     st.header("3. Preview")
     c1, c2, c3 = st.columns(3)
     c1.image(image_to_png_bytes(ref_prev), caption="Reference",
              use_container_width=True)
-    c2.image(image_to_png_bytes(clip_709),
-             caption=f"Your clip ({profile.label} → Rec.709)",
+    c2.image(image_to_png_bytes(clip_base),
+             caption="Your clip — CST In+Out only (no grade)",
              use_container_width=True)
     c3.image(image_to_png_bytes(predicted), caption="Predicted result",
              use_container_width=True)
 
-    wipe = st.slider("Wipe: original ↔ predicted", 0, 100, 50) / 100.0
-    h = min(clip_709.shape[0], predicted.shape[0])
-    w = min(clip_709.shape[1], predicted.shape[1])
+    st.subheader("Stage check — compare each stage with Resolve")
+    st.caption(
+        "Turn nodes on/off in Resolve to match these stages. If a stage "
+        "already looks different in Resolve, the problem is in that "
+        "stage's settings (profile, data levels, CST tone/gamut "
+        "mapping), not in the grade values.")
+    stage = st.radio(
+        "Stage",
+        ["Original (as uploaded)",
+         "CST In only (working space)",
+         "CST In+Out (no grade)",
+         "Full grade (predicted)"],
+        index=3, horizontal=True)
+    if stage.startswith("Original"):
+        stage_img, stage_caption = clip_raw_prev, (
+            f"Original frame as uploaded ({profile.label} signal, "
+            "before any CST). In Resolve: all nodes disabled.")
+    elif stage.startswith("CST In only"):
+        stage_img, stage_caption = np.clip(clip_working, 0, 1), (
+            "After 00 CST In only: DaVinci Wide Gamut / DaVinci "
+            "Intermediate working image (shown raw — flat and gray is "
+            "correct; this is what your grading nodes receive). "
+            f"CST In: {profile.resolve_input_color_space} / "
+            f"{profile.resolve_input_gamma} -> DaVinci Wide Gamut / "
+            f"DaVinci Intermediate, Tone Mapping = {tone_mapping_in}, "
+            "Gamut Mapping = None.")
+    elif stage.startswith("CST In+Out"):
+        stage_img, stage_caption = clip_base, (
+            "CST In + CST Out with NO grade — the base conversion. "
+            "In Resolve enable only 00 CST In and 99 CST Out "
+            f"(CST In Tone Mapping = {tone_mapping_in}; CST Out: "
+            "DaVinci Wide Gamut / DaVinci Intermediate -> Rec.709 / "
+            f"Gamma 2.4, Tone Mapping = {tone_mapping_out}, Gamut "
+            "Mapping = Saturation Compression if shown). This should "
+            "look very close to Resolve; if not, check profile, Clip "
+            "Attributes data levels, and project color science "
+            "(DaVinci YRGB, not color managed).")
+    else:
+        stage_img, stage_caption = predicted, (
+            "Full grade: CST In -> grading nodes -> CST Out, as the "
+            "recipe describes.")
+    st.image(image_to_png_bytes(stage_img), caption=stage_caption,
+             use_container_width=True)
+
+    wipe = st.slider("Wipe: base conversion <-> predicted", 0, 100, 50) / 100.0
+    h = min(clip_base.shape[0], predicted.shape[0])
+    w = min(clip_base.shape[1], predicted.shape[1])
     split = int(w * wipe)
     wipe_img = predicted[:h, :w].copy()
-    wipe_img[:, :split] = clip_709[:h, :split]
+    wipe_img[:, :split] = clip_base[:h, :split]
     st.image(image_to_png_bytes(wipe_img),
-             caption="Wipe view (left = original, right = predicted)",
+             caption="Wipe view (left = CST In+Out no grade, "
+                     "right = predicted full grade)",
              use_container_width=True)
 
     with st.expander("Before / after for one step"):
         step_choice = st.selectbox(
             "Step", STEP_ORDER, format_func=lambda s: STEP_LABELS[s])
         idx = STEP_ORDER.index(step_choice)
-        before = (clip_709 if idx == 0 else
-                  apply_params(clip_709, scaled, skin_protection,
-                               upto_step=STEP_ORDER[idx - 1]))
-        after = apply_params(clip_709, scaled, skin_protection,
-                             upto_step=step_choice)
+        if step_choice == "finishing":
+            before = working_to_rec709(graded_working, tone_mapping_out)
+            after = predicted
+        else:
+            before_w = (clip_working if idx == 0 else
+                        apply_params_working(
+                            clip_working, scaled, separate_skin,
+                            upto_step=STEP_ORDER[idx - 1],
+                            tone_mapping_out=tone_mapping_out))
+            after_w = apply_params_working(
+                clip_working, scaled, separate_skin, upto_step=step_choice,
+                tone_mapping_out=tone_mapping_out)
+            before = working_to_rec709(before_w, tone_mapping_out)
+            after = working_to_rec709(after_w, tone_mapping_out)
         bcol, acol = st.columns(2)
         bcol.image(image_to_png_bytes(before),
                    caption=f"Before {STEP_LABELS[step_choice]}",
@@ -295,6 +384,23 @@ def main() -> None:
                    use_container_width=True)
 
     # ------------------------------------------------------------------
+    # Grade health check
+    # ------------------------------------------------------------------
+    st.header("Grade health check")
+    st.caption(
+        "Exposure / contrast / color judgment for the predicted grade, "
+        "measured against the reference and your ungraded base "
+        "conversion — so you can see what the grade needs, not just "
+        "whether it looks nice.")
+    icons = {"ok": "✅", "warn": "⚠️", "bad": "🛑"}
+    for diag in grade_health(ref_analysis, clip_analysis,
+                             predicted_analysis):
+        st.write(f"{icons[diag.level]} **{diag.title}** — {diag.detail}")
+        if diag.level != "ok":
+            st.caption(f"Do this: {diag.action}")
+
+
+    # ------------------------------------------------------------------
     # Scopes
     # ------------------------------------------------------------------
     st.header("4. Scopes")
@@ -302,7 +408,7 @@ def main() -> None:
         ["RGB histogram", "Waveform", "Vectorscope"])
     with tab_hist:
         st.pyplot(histogram_figure({
-            "Reference": ref_prev, "Your clip": clip_709,
+            "Reference": ref_prev, "Base (CST only)": clip_base,
             "Predicted": predicted}))
     with tab_wave:
         wcol1, wcol2 = st.columns(2)
@@ -320,6 +426,7 @@ def main() -> None:
     recipe = build_recipe(
         ref_analysis, clip_analysis, scaled, profile, make, model,
         mask_advice=mask_advice, calibration=calibration,
+        tone_mapping_in=tone_mapping_in, tone_mapping_out=tone_mapping_out,
     )
     for card in recipe.cards:
         with st.expander(f"**{card.node_label}** — {card.title}",
@@ -352,8 +459,11 @@ def main() -> None:
         file_name="colormatch_recipe.json", mime="application/json")
     lut_intensity = ecol3.slider("LUT intensity", 0, 100, 100) / 100.0
     ecol3.download_button(
-        "LUT (.cube, apply after CST Out)",
-        generate_cube_lut(scaled, intensity=lut_intensity),
+        "LUT (.cube, apply BETWEEN CST In and CST Out)",
+        generate_cube_lut(scaled, intensity=lut_intensity,
+                          separate_skin=separate_skin,
+                          tone_mapping_in=tone_mapping_in,
+                          tone_mapping_out=tone_mapping_out),
         file_name="colormatch.cube", mime="text/plain")
 
     st.subheader("Presets")
@@ -361,7 +471,7 @@ def main() -> None:
         "make": make, "model": model, "profile": profile_key,
         "global_strength": global_strength,
         "step_enabled": step_enabled, "step_strength": step_strength,
-        "skin_protection": skin_protection,
+        "separate_skin": separate_skin,
     }
     pcol1, pcol2 = st.columns(2)
     preset_name = pcol1.text_input("Preset name", value=f"{make} {model}")

@@ -3,10 +3,22 @@
 The SAME parameter values drive the preview image and the recipe cards, so
 what you see in the preview is what the recipe describes.
 
-Working space: gamma-encoded Rec.709-like RGB float. Exposure and white
-balance gains are applied in linear light (decode Gamma 2.4, multiply,
-re-encode); contrast/saturation/hue work in gamma space like most grading
-controls feel. Pure functions, no UI code.
+Working space (v1.4): DaVinci Wide Gamut primaries + DaVinci
+Intermediate transfer — the same space the recipe's grading nodes sit
+in, between CST In and CST Out. Exposure/white-balance gains are
+applied in scene-linear light (DI-decode, multiply, DI-encode);
+contrast/saturation/hue/split-tone operate on DI-encoded values like
+Resolve's Primaries/Curves do in a DWG/Intermediate timeline. Values
+are NOT clipped to 0..1 between steps (negatives and super-whites
+survive, as in Resolve); only the CST Out model in color.py renders
+to display Rec.709. Estimation still measures display-referred
+statistics (reference vs CST-Out rendering), because that is what the
+eye compares — each step is estimated from the display rendering,
+applied in working space, and re-rendered before the next step.
+
+`apply_params` (display-space) is kept for synthetic tests and as a
+fallback; the app preview, LUT, and sequential estimator use
+`apply_params_working`. Pure functions, no UI code.
 """
 
 from __future__ import annotations
@@ -18,7 +30,8 @@ import numpy as np
 
 from . import config
 from .analysis import Analysis, analyze, hsv_to_rgb, luma, rgb_to_hsv
-from .color import gamma24_decode, gamma24_encode
+from .color import (davinci_intermediate_decode, davinci_intermediate_encode,
+                    gamma24_decode, gamma24_encode, working_to_rec709)
 from .masks import skin_mask, skin_weight
 
 STEP_ORDER = [
@@ -55,6 +68,11 @@ class Params:
     hue_sat_factors: list[float] = field(default_factory=lambda: [1.0] * 12)
     split_shadow_tint: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     split_highlight_tint: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    # Skin-only RGB tint (working-space offset, applied through the
+    # soft skin weight): "separate facial skin and surroundings" —
+    # skin is nudged toward the reference's skin cast while the
+    # surroundings follow the global white balance / split toning.
+    skin_tint: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     finishing: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -301,6 +319,22 @@ def estimate_params(ref: Analysis, clip: Analysis) -> Params:
                                effective_shadow_cast(clip))
     p.split_highlight_tint = tint(ref.highlight_lab_ab, clip.highlight_lab_ab)
 
+    # 7b. Skin-only tint: nudge skin toward the reference's skin cast,
+    # separately from the surroundings (which follow WB/split toning
+    # above). Only when both images have a trustworthy skin sample;
+    # gentle and capped because skin hue errors read as "unnatural"
+    # faster than any other mistake.
+    if (ref.skin_fraction >= config.EXPOSURE_MIN_SKIN_FRACTION
+            and clip.skin_fraction >= config.EXPOSURE_MIN_SKIN_FRACTION
+            and ref.skin_median_lab_ab and clip.skin_median_lab_ab):
+        sda = ref.skin_median_lab_ab[0] - clip.skin_median_lab_ab[0]
+        sdb = ref.skin_median_lab_ab[1] - clip.skin_median_lab_ab[1]
+        s = config.SKIN_TINT_PER_LAB_UNIT
+        rgb = [sdb * s + sda * s * 0.5, -sda * s, -sdb * s + sda * s * 0.5]
+        p.skin_tint = [float(np.clip(v, -config.MAX_SKIN_TINT_OFFSET,
+                                     config.MAX_SKIN_TINT_OFFSET))
+                       for v in rgb]
+
     # 8. Finishing suggestions (heuristics; advice, gentle preview).
     p.finishing = {
         "grain": bool(ref.grain_level > clip.grain_level * config.GRAIN_SUGGEST_RATIO
@@ -351,6 +385,7 @@ def scale_params(
     out.hue_sat_factors = [mix(v, 1.0, "color_shifts") for v in p.hue_sat_factors]
     out.split_shadow_tint = [v * s("split_toning") for v in p.split_shadow_tint]
     out.split_highlight_tint = [v * s("split_toning") for v in p.split_highlight_tint]
+    out.skin_tint = [v * s("split_toning") for v in p.skin_tint]
     out.finishing = dict(p.finishing)
     out.finishing["strength"] = s("finishing")
     return out
@@ -537,6 +572,145 @@ def apply_params(
     return out
 
 
+# ---------------------------------------------------------------------------
+# Forward model in DWG/DI working space (what the preview/LUT use)
+# ---------------------------------------------------------------------------
+
+def _display_luma_from_working(img_working: np.ndarray) -> np.ndarray:
+    """Display-equivalent luma (0..1-ish) of a working-space image.
+
+    Tone-zone weights were tuned in display gamma space; converting DI
+    luma through linear to Gamma 2.4 keeps those zones landing on the
+    same parts of the image the user sees, while the offsets themselves
+    are applied in working space like Resolve's wheels.
+    """
+    lum_di = luma(img_working)
+    linear = davinci_intermediate_decode(lum_di)
+    return gamma24_encode(np.maximum(linear, 0.0)).astype(np.float64)
+
+
+def _skin_weight_working(img_working: np.ndarray,
+                         tone_mapping_out: str = "DaVinci") -> np.ndarray:
+    """Soft skin weight for a working-space image.
+
+    Skin detection is defined on display RGB, so render through the
+    CST Out model first. Color-only, so the LUT still matches preview.
+    """
+    return skin_weight(working_to_rec709(img_working, tone_mapping_out))
+
+
+def apply_params_working(
+    img: np.ndarray,
+    p: Params,
+    separate_skin: bool = True,
+    upto_step: str | None = None,
+    tone_mapping_out: str = "DaVinci",
+) -> np.ndarray:
+    """Apply the pipeline in DWG/DI working space (no 0..1 clipping).
+
+    Mirrors the recipe node tree between CST In and CST Out:
+    exposure/WB as linear-light gains, contrast around the pivot on
+    DI-encoded values, Lift/Gain-style tonal offsets, saturation
+    around DI luma with skin protection, hue curves, split toning,
+    and the skin-only tint. Finishing (grain/glow/vignette) is spatial
+    and display-side; it is NOT applied here — the app applies it
+    after CST Out, and the LUT excludes it.
+    """
+    out = img.astype(np.float64)
+    steps = (STEP_ORDER if upto_step is None
+             else STEP_ORDER[: STEP_ORDER.index(upto_step) + 1])
+    for step in steps:
+        if step in ("exposure", "white_balance"):
+            linear = davinci_intermediate_decode(out).astype(np.float64)
+            if step == "exposure":
+                linear *= 2.0 ** p.exposure_stops
+            else:
+                linear *= np.array(p.wb_gains, dtype=np.float64)
+            out = davinci_intermediate_encode(linear).astype(np.float64)
+        elif step == "contrast":
+            # Slope in log (DI) space exponentiates linear light, so
+            # the display-estimated slope is softened by an exponent
+            # (config.WORKING_CONTRAST_EXPONENT).
+            slope = p.contrast_slope ** config.WORKING_CONTRAST_EXPONENT
+            out = (out - p.contrast_pivot) * slope + p.contrast_pivot
+        elif step == "highlights_shadows":
+            lum = _display_luma_from_working(out)[..., None]
+            shadow_w, highlight_w = _tone_weights(lum)
+            k = config.WORKING_OFFSET_SCALE
+            out = out + p.black_offset * k * shadow_w
+            out = out * (1.0 + (p.white_gain - 1.0) * highlight_w)
+            out = (out + p.shadow_offset * k * shadow_w
+                   + p.highlight_offset * k * highlight_w)
+        elif step == "saturation":
+            lum = luma(out)[..., None]
+            deviation = out - lum
+            eff_factor = 1.0 + (p.saturation_factor - 1.0) * \
+                config.WORKING_SATURATION_SCALE
+            factor_map = np.full(lum.shape[:2], float(eff_factor))
+            if separate_skin and p.saturation_factor > 1.0:
+                protection = config.SKIN_SATURATION_PROTECTION
+                factor_map = 1.0 + (eff_factor - 1.0) * (
+                    1.0 - protection * _skin_weight_working(out, tone_mapping_out))
+            if p.saturation_factor > 1.0:
+                # Gamut-safe in working space: keep channels inside a
+                # generous DI range so CST Out's saturation compression
+                # — not hard clipping here — handles the gamut edge.
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    headroom = np.where(
+                        deviation > 1e-9,
+                        (1.10 - lum) / np.maximum(deviation, 1e-9),
+                        np.where(deviation < -1e-9,
+                                 (lum + 0.15) / np.maximum(-deviation, 1e-9),
+                                 np.inf))
+                max_factor = headroom.min(axis=2)
+                factor_map = np.minimum(factor_map,
+                                        np.maximum(max_factor, 1.0))
+            out = lum + deviation * factor_map[..., None]
+        elif step == "color_shifts":
+            if not (all(abs(v) < 1e-6 for v in p.hue_shifts) and all(
+                    abs(v - 1.0) < 1e-6 for v in p.hue_sat_factors)):
+                # Hue curves act on the working-space RGB triplet, as
+                # Resolve's curves do in a DWG/Intermediate timeline.
+                # HSV math needs a bounded cube; shift in a shifted/
+                # scaled copy and map back, preserving out-of-range
+                # values proportionally.
+                shifted = np.clip(out, -0.25, 1.25)
+                hsv = rgb_to_hsv(np.clip((shifted + 0.25) / 1.5, 0, 1))
+                hue = hsv[..., 0]
+                pos = ((hue - 15.0) % 360.0) / 30.0
+                i0 = np.floor(pos).astype(int) % 12
+                i1 = (i0 + 1) % 12
+                frac = pos - np.floor(pos)
+                shifts = np.array(p.hue_shifts)
+                sats = np.array(p.hue_sat_factors)
+                shift_map = shifts[i0] * (1 - frac) + shifts[i1] * frac
+                sat_map = sats[i0] * (1 - frac) + sats[i1] * frac
+                weight = np.clip((hsv[..., 1] - 0.08) / 0.25, 0.0, 1.0)
+                if separate_skin:
+                    weight = weight * (
+                        1.0 - 0.85 * _skin_weight_working(out, tone_mapping_out))
+                hsv2 = hsv.copy()
+                hsv2[..., 0] = (hue + shift_map * weight) % 360.0
+                hsv2[..., 1] = np.clip(
+                    hsv[..., 1] * (1.0 + (sat_map - 1.0) * weight), 0, 1)
+                out = hsv_to_rgb(hsv2).astype(np.float64) * 1.5 - 0.25
+        elif step == "split_toning":
+            lum = _display_luma_from_working(out)[..., None]
+            shadow_w, highlight_w = _tone_weights(lum)
+            shadow_w = shadow_w * np.clip(lum / 0.04, 0.0, 1.0)
+            k = config.WORKING_TINT_SCALE
+            out = (out
+                   + np.array(p.split_shadow_tint) * k * shadow_w
+                   + np.array(p.split_highlight_tint) * k * highlight_w)
+            if separate_skin and any(abs(v) > 1e-6 for v in p.skin_tint):
+                out = out + (np.array(p.skin_tint) * k
+                             * _skin_weight_working(out)[..., None])
+        # "finishing" intentionally not applied in working space.
+        # Wide safety bounds only — Resolve float nodes do not clip.
+        out = np.clip(out, -1.0, 2.0)
+    return out.astype(np.float32)
+
+
 _STEP_FIELDS = {
     "exposure": ("exposure_stops",),
     "white_balance": ("wb_gains", "wb_delta_ab"),
@@ -545,22 +719,40 @@ _STEP_FIELDS = {
                            "shadow_offset", "highlight_offset"),
     "saturation": ("saturation_factor",),
     "color_shifts": ("hue_shifts", "hue_sat_factors"),
-    "split_toning": ("split_shadow_tint", "split_highlight_tint"),
+    "split_toning": ("split_shadow_tint", "split_highlight_tint",
+                     "skin_tint"),
 }
 
 
-def _sequential_pass(ref: Analysis, current: np.ndarray, exclude_rect,
-                     skin_protection: bool) -> tuple[Params, np.ndarray]:
-    """One step-by-step pass; returns (params, image after the pass)."""
+def _sequential_pass(ref: Analysis, current_working: np.ndarray,
+                     exclude_rect, separate_skin: bool,
+                     tone_mapping_out: str = "DaVinci"
+                     ) -> tuple[Params, np.ndarray]:
+    """One step-by-step pass in working space.
+
+    Each step is estimated from the display (CST Out) rendering of the
+    current working image, then applied in working space — measuring
+    what the eye sees, grading where Resolve grades. Returns
+    (params, working image after the pass).
+    """
     final = Params()
+    current = current_working.astype(np.float32)
     for step in STEP_ORDER[:-1]:  # finishing handled from ref vs original
-        est = estimate_params(ref, analyze(current, exclude_rect))
+        display = working_to_rec709(current, tone_mapping_out)
+        est = estimate_params(ref, analyze(display, exclude_rect))
+        if step == "contrast":
+            # Pivot lives in working (DI) space, like Resolve's Pivot
+            # in a DWG/Intermediate timeline: use the current working
+            # median luma, not the display median.
+            est.contrast_pivot = float(np.clip(
+                np.median(luma(current)), 0.05, 0.9))
         single = Params()
         for field_name in _STEP_FIELDS[step]:
             setattr(single, field_name, getattr(est, field_name))
             setattr(final, field_name, getattr(est, field_name))
-        current = apply_params(current, single, skin_protection,
-                               upto_step=step, include_finishing=False)
+        current = apply_params_working(current, single, separate_skin,
+                                       upto_step=step,
+                                       tone_mapping_out=tone_mapping_out)
     return final, current
 
 
@@ -634,36 +826,91 @@ def _compose_residual(base: Params, residual: Params) -> Params:
         for b, r in zip(base.split_highlight_tint,
                         residual.split_highlight_tint)
     ]
+    skin_cap = config.MAX_SKIN_TINT_OFFSET
+    out.skin_tint = [
+        float(np.clip(b + r * split_s, -skin_cap, skin_cap))
+        for b, r in zip(base.skin_tint, residual.skin_tint)
+    ]
     out.finishing = dict(base.finishing)
     return out
 
 
+def _apply_guardrails(ref: Analysis, clip_working: np.ndarray,
+                      params: Params, separate_skin: bool,
+                      exclude_rect,
+                      tone_mapping_out: str = "DaVinci") -> Params:
+    """Trim destructive overshoot in the auto grade itself.
+
+    If the predicted result clips highlights, overexposes skin, or
+    crushes blacks well beyond the reference, exposure/highlights/
+    shadows are trimmed in small steps and re-measured. A strong but
+    clean match is untouched — this only stops the grade destroying
+    detail the reference still has.
+    """
+    for _ in range(config.GUARDRAIL_MAX_PASSES):
+        predicted = analyze(
+            working_to_rec709(apply_params_working(
+                clip_working, params, separate_skin,
+                tone_mapping_out=tone_mapping_out), tone_mapping_out),
+            exclude_rect)
+        clip_limit = max(config.GUARDRAIL_CLIP_FRACTION_LIMIT,
+                         ref.channel_clipped_fraction + 0.01)
+        skin_over = (predicted.skin_fraction >= 0.01
+                     and predicted.skin_median_luma_gamma
+                     > config.GUARDRAIL_SKIN_LUMA_LIMIT
+                     and predicted.skin_median_luma_gamma
+                     > ref.skin_median_luma_gamma + 0.08)
+        if predicted.channel_clipped_fraction > clip_limit or skin_over:
+            params.exposure_stops -= config.GUARDRAIL_EXPOSURE_TRIM_STOPS
+            params.highlight_offset = float(np.clip(
+                params.highlight_offset - 0.02, -0.15, 0.15))
+            continue
+        if predicted.crushed_fraction > ref.crushed_fraction + 0.15:
+            params.shadow_offset = float(np.clip(
+                params.shadow_offset + 0.02, -0.15, 0.15))
+            params.black_offset = float(np.clip(
+                params.black_offset + 0.01, -0.15, 0.15))
+            continue
+        break
+    return params
+
+
 def estimate_params_sequential(
     ref_img: np.ndarray,
-    clip_img: np.ndarray,
+    clip_working: np.ndarray,
     exclude_rect=None,
-    skin_protection: bool = True,
+    separate_skin: bool = True,
+    tone_mapping_out: str = "DaVinci",
 ) -> Params:
     """Estimate step by step, applying each step before measuring the next.
 
-    Estimating every step independently from the original clip double-counts
-    (exposure changes contrast spread, contrast changes chroma, ...), which
-    overshoots. Sequential estimation mirrors how a colorist works through
-    the node tree and how the preview applies the params.
+    `ref_img` is display-referred (Rec.709 Gamma 2.4); `clip_working`
+    is the clip in DWG/DI working space (color.profile_to_working).
+    Estimating every step independently from the original clip
+    double-counts (exposure changes contrast spread, contrast changes
+    chroma, ...), which overshoots. Sequential estimation mirrors how
+    a colorist works through the node tree and how the preview applies
+    the params.
 
-    A second, damped residual pass then re-measures the predicted result
-    against the reference and composes the remaining correction into the
-    same params. Without it the safety damping/caps in every estimator
-    compound and the match stops visibly short of the reference mood;
-    with it the result closes much of the residual gap while every total
-    stays inside the original safety caps.
+    A second, damped residual pass then re-measures the predicted
+    result against the reference and composes the remaining correction
+    into the same params. Without it the safety damping/caps in every
+    estimator compound and the match stops visibly short of the
+    reference mood; with it the result closes much of the residual gap
+    while every total stays inside the original safety caps. Finally,
+    naturalness guardrails trim any destructive overshoot (clipping,
+    skin overexposure, crushing) the composed grade still contains.
     """
     ref = analyze(ref_img, exclude_rect)
+    clip_working = clip_working.astype(np.float32)
     final, current = _sequential_pass(
-        ref, clip_img.astype(np.float32), exclude_rect, skin_protection)
+        ref, clip_working, exclude_rect, separate_skin, tone_mapping_out)
     residual, _ = _sequential_pass(ref, current, exclude_rect,
-                                   skin_protection)
+                                   separate_skin, tone_mapping_out)
     final = _compose_residual(final, residual)
+    base_display = working_to_rec709(clip_working, tone_mapping_out)
     final.finishing = estimate_params(
-        ref, analyze(clip_img, exclude_rect)).finishing
+        ref, analyze(base_display, exclude_rect)).finishing
+    final = _apply_guardrails(ref, clip_working, final, separate_skin,
+                              exclude_rect, tone_mapping_out)
     return final

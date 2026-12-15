@@ -102,6 +102,12 @@ class Analysis:
     faded_blacks: bool = False
     clipped_highlights: bool = False
     clipped_fraction: float = 0.0
+    # Fraction of pixels crushed at/near pure black (luma < 0.01) and
+    # fraction with any channel clipped at white — grade-health inputs.
+    crushed_fraction: float = 0.0
+    channel_clipped_fraction: float = 0.0
+    # Median Lab a*/b* of skin-mask pixels: skin hue/chroma health.
+    skin_median_lab_ab: list[float] = field(default_factory=list)
     grain_level: float = 0.0
     glow_level: float = 0.0
     vignette_ratio: float = 1.0  # edge brightness / center brightness
@@ -212,6 +218,9 @@ def analyze(
     a.faded_blacks = a.black_point > 0.06
     a.clipped_fraction = float((kept_lum > 0.995).mean())
     a.clipped_highlights = a.white_point > 0.99 and a.clipped_fraction > 0.002
+    a.crushed_fraction = float((kept_lum < 0.01).mean())
+    a.channel_clipped_fraction = float(
+        (np.any(img[keep] > 0.995, axis=1)).mean()) if keep.any() else 0.0
     a.contrast_spread = a.percentiles_gamma["p95"] - a.percentiles_gamma["p5"]
     denom = max(a.contrast_spread, 1e-6)
     a.contrast_slope = (
@@ -263,6 +272,10 @@ def analyze(
         a.skin_median_luma_gamma = float(np.median(lum[skin_kept]))
         a.skin_median_luma_linear = float(np.median(lum_lin[skin_kept]))
         a.skin_median_chroma = float(np.median(chroma[skin_kept]))
+        a.skin_median_lab_ab = [
+            float(np.median(lab[skin_kept][:, 1])),
+            float(np.median(lab[skin_kept][:, 2])),
+        ]
 
     # Per-hue bins (skin excluded).
     hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]

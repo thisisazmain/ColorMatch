@@ -103,11 +103,13 @@ WB_CAST_RELIABILITY_FRACTION = 0.25
 # ---------------------------------------------------------------------------
 # Resolve Contrast default is 1.000 and Pivot default is 0.435.
 # We suggest Contrast = measured_slope ** CONTRAST_EXPONENT.
-# The exponent < 1 softens the suggestion because Resolve's contrast works
-# in its working space (DaVinci Wide Gamut / Intermediate between the CSTs),
-# which reacts a bit differently from our Rec.709 preview space.
-# If Resolve contrast changes look stronger than the preview, lower this.
-CONTRAST_EXPONENT = 0.85
+# The exponent is small because Resolve's contrast works in DaVinci
+# Intermediate log space between the CSTs, where a slope exponentiates
+# linear light and reacts far more strongly than the same number in
+# display gamma space. It matches the preview's working-space model
+# (WORKING_CONTRAST_EXPONENT below); if Resolve contrast still looks
+# stronger than the preview, lower this.
+CONTRAST_EXPONENT = 0.42
 RESOLVE_CONTRAST_DEFAULT = 1.0
 RESOLVE_PIVOT_DEFAULT = 0.435
 # Clamp the suggested contrast slope so one odd histogram cannot suggest
@@ -134,9 +136,12 @@ HIGHLIGHT_OFFSET_PER_UNIT = 0.8
 # ---------------------------------------------------------------------------
 # Saturation
 # ---------------------------------------------------------------------------
-# Resolve Saturation default is 50. We suggest 50 * measured_chroma_ratio,
-# softened by this exponent for the same working-space reason as contrast.
-SATURATION_EXPONENT = 0.9
+# Resolve Saturation default is 50. We suggest
+# 50 * (1 + (measured_factor - 1) * SATURATION_EXPONENT), softened for
+# the same working-space reason as contrast (saturation in DI log
+# space expands chroma more than in display gamma space). Matches the
+# preview's WORKING_SATURATION_SCALE.
+SATURATION_EXPONENT = 0.5
 RESOLVE_SATURATION_DEFAULT = 50.0
 MIN_SATURATION_FACTOR = 0.4
 # Hard cap 1.6 (Resolve Saturation ~76 after the exponent). The old 2.2
@@ -229,6 +234,43 @@ RESIDUAL_MAX_SATURATION_FACTOR = 1.35
 RESIDUAL_HUE_STRENGTH = 0.5
 RESIDUAL_SPLIT_TONE_STRENGTH = 0.8
 RESIDUAL_MAX_SPLIT_TONE_OFFSET = 0.08
+
+# ---------------------------------------------------------------------------
+# Working-space (DWG/DI) application scaling
+# ---------------------------------------------------------------------------
+# Params are estimated in display-referred units (what the eye compares),
+# but applied in DaVinci Intermediate log space, where one numeric unit
+# is much stronger: a 0.1 DI offset in the shadows is ~2.6x linear
+# light, and a contrast slope in log space exponentiates linear values.
+# These scales map param units to working-space application so the
+# preview behaves like the measurements intend — and they are also how
+# recipe values are derived for Resolve's DI-timeline controls.
+# Exposure/WB need no scale (linear-light gains are physical).
+WORKING_CONTRAST_EXPONENT = 0.42   # DI slope = param slope ** this
+WORKING_OFFSET_SCALE = 0.35        # black/shadow/highlight offsets in DI
+WORKING_TINT_SCALE = 0.25          # split/skin tints in DI
+WORKING_SATURATION_SCALE = 0.5     # effective factor = 1+(f-1)*this
+
+# ---------------------------------------------------------------------------
+# Separate skin vs surroundings + naturalness guardrails
+# ---------------------------------------------------------------------------
+# Skin-only tint: RGB offset (working-space units) per Lab a*/b* unit of
+# skin-cast difference between reference skin and clip skin, damped and
+# capped. Skin is matched toward reference skin through a soft mask
+# while surroundings follow global WB/split toning — the "separate
+# facial skin and surroundings" idea. Keep it gentle: skin hue errors
+# are the fastest route to an unnatural grade.
+SKIN_TINT_PER_LAB_UNIT = 0.0022
+MAX_SKIN_TINT_OFFSET = 0.035
+# After estimation, the predicted grade is health-checked. If the auto
+# grade itself overshoots into clipping / skin overexposure / crushing
+# well beyond the reference, exposure/highlights are trimmed in small
+# steps (max GUARDRAIL_MAX_PASSES). This only stops destructive
+# overshoot; it does not weaken a strong-but-clean match.
+GUARDRAIL_MAX_PASSES = 3
+GUARDRAIL_CLIP_FRACTION_LIMIT = 0.02      # >2% channel-clipped = trim
+GUARDRAIL_SKIN_LUMA_LIMIT = 0.80          # median skin gamma luma cap
+GUARDRAIL_EXPOSURE_TRIM_STOPS = 0.15
 
 # ---------------------------------------------------------------------------
 # Finishing heuristics (grain / glow / vignette suggestions)

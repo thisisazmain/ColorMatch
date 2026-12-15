@@ -1,14 +1,40 @@
-"""Color profile conversion: camera signal -> Rec.709-like analysis space.
+"""Color profile conversion: camera signal -> working space -> Rec.709.
 
 Pure functions, no UI code. All images are float32 numpy arrays shaped
-(H, W, 3), RGB order, values nominally 0..1.
+(H, W, 3), RGB order.
+
+Two-stage model (v1.4), mirroring the Resolve node tree the recipe
+describes:
+
+    camera profile --CST In-->  DaVinci Wide Gamut primaries +
+                                DaVinci Intermediate transfer
+                                (the GRADING / working space; values may
+                                be negative or > 1 and are NOT clipped)
+                   --grade-->   same working space
+                   --CST Out--> Rec.709 primaries, Gamma 2.4, with a
+                                documented tone/gamut-mapping
+                                approximation (soft highlight shoulder +
+                                saturation compression toward luma)
+                                instead of hard clipping.
+
+Before v1.4 the app converted straight to clipped Rec.709 gamma and
+graded there, while the recipe told the user to grade between CST In
+and CST Out in DWG/Intermediate — different math space, so exposure /
+contrast / saturation behaved differently in Resolve than in the
+preview and out-of-gamut color was destroyed before grading. The
+working-space model below is the fix. It is still an approximation of
+Resolve's CST (Blackmagic does not publish its exact tone/gamut
+mapping), and the recipe cards say which CST settings to use so the
+two agree as closely as possible.
 
 Signal assumption: input stills/frames are treated as FULL-range signals
 normalized to 0..1. When ffmpeg extracts a frame to PNG it expands
 limited-range video to full range, and stills exported from Resolve are
 full-range images, so this matches the intended workflow. Sony's published
 S-Log formulas are defined on code values normalized by 1023 (10-bit),
-which is exactly a full-range 0..1 signal.
+which is exactly a full-range 0..1 signal. (In Resolve, camera MP4s are
+usually limited/video range — the recipe cards remind the user to check
+Clip Attributes > Data Levels, a classic cause of "CST looks wrong".)
 
 References for the math:
 - Sony, "Technical Summary for S-Gamut3.Cine/S-Log3 and S-Gamut3/S-Log3":
@@ -19,6 +45,13 @@ References for the math:
     y = 0.432699 * log10(r + 0.037584) + 0.646596   (y = video-normalized)
     10-bit code = 64 + 876 * y
   18% gray (x=0.18) lands at code 347, matching Sony's table.
+- Blackmagic Design, "DaVinci Wide Gamut / Intermediate" specification
+  (v1.1): DWG primaries R (0.8000, 0.3130), G (0.1682, 0.9877),
+  B (0.0790, -0.1155), D65 white; DaVinci Intermediate transfer
+    V = L * 10.44426855                          (L <= 0.00262409)
+    V = (log2(L + 0.0075) + 7) * 0.07329248      (L >  0.00262409)
+  Anchors: L=0.18 -> V=0.336043, L=1 -> V=0.513837, L=100 -> V=1.
+  The linear toe extends to negative L, so negatives survive grading.
 - Gamut matrices are derived from CIE xy primaries + D65 white point via
   the standard SMPTE RP 177 normalized-primary-matrix construction.
 """
@@ -40,7 +73,14 @@ PRIMARIES = {
     "Sony S-Gamut": ((0.730, 0.280), (0.140, 0.855), (0.100, -0.050)),
     "Sony S-Gamut3": ((0.730, 0.280), (0.140, 0.855), (0.100, -0.050)),
     "Sony S-Gamut3.Cine": ((0.766, 0.275), (0.225, 0.800), (0.089, -0.087)),
+    # Blackmagic DaVinci Wide Gamut (spec v1.1). The unrealizable
+    # primaries (green y near 1, blue y negative) are intentional: DWG
+    # is a mathematical working basis that contains camera gamuts.
+    "DaVinci Wide Gamut": ((0.8000, 0.3130), (0.1682, 0.9877),
+                           (0.0790, -0.1155)),
 }
+
+WORKING_GAMUT = "DaVinci Wide Gamut"
 D65_XY = (0.3127, 0.3290)
 
 
@@ -207,6 +247,43 @@ def gamma24_decode(signal: np.ndarray) -> np.ndarray:
     return (x ** 2.4).astype(np.float32)
 
 
+# DaVinci Intermediate constants (Blackmagic DWG/Intermediate spec v1.1).
+_DI_A = 0.0075
+_DI_B = 7.0
+_DI_C = 0.07329248
+_DI_M = 10.44426855
+_DI_LIN_CUT = 0.00262409
+_DI_LOG_CUT = _DI_M * _DI_LIN_CUT  # 0.0274067...
+
+
+def davinci_intermediate_encode(linear: np.ndarray) -> np.ndarray:
+    """Scene-linear -> DaVinci Intermediate signal.
+
+    The linear toe extends below zero, so negative linear values (which
+    wide-gamut matrix conversions legitimately produce) encode to
+    negative signals instead of clipping — exactly why DWG/Intermediate
+    is a good grading space.
+    """
+    x = np.asarray(linear, dtype=np.float64)
+    out = np.where(
+        x <= _DI_LIN_CUT,
+        x * _DI_M,
+        (np.log2(np.maximum(x + _DI_A, 1e-12)) + _DI_B) * _DI_C,
+    )
+    return out.astype(np.float32)
+
+
+def davinci_intermediate_decode(signal: np.ndarray) -> np.ndarray:
+    """DaVinci Intermediate signal -> scene-linear (negatives preserved)."""
+    v = np.asarray(signal, dtype=np.float64)
+    out = np.where(
+        v <= _DI_LOG_CUT,
+        v / _DI_M,
+        2.0 ** (v / _DI_C - _DI_B) - _DI_A,
+    )
+    return out.astype(np.float32)
+
+
 _DECODERS = {
     "S-Log3": slog3_decode,
     "S-Log2": slog2_decode,
@@ -231,29 +308,165 @@ def encode_transfer(linear: np.ndarray, gamma: str) -> np.ndarray:
 # Full profile conversion
 # ---------------------------------------------------------------------------
 
-def profile_to_rec709(img: np.ndarray, profile: Profile) -> np.ndarray:
-    """Convert a camera-profile image to Rec.709 Gamma 2.4-like space.
+# ---------------------------------------------------------------------------
+# DaVinci tone mapping approximation (calibrated 2026-12-15)
+# ---------------------------------------------------------------------------
+# The user's Resolve chain sets Tone Mapping Method = DaVinci on BOTH
+# CST In and CST Out (screenshots, 2026-12-15). Blackmagic does not
+# publish that curve. We calibrated a parametric model against the
+# user's ground-truth pair (raw S-Log3.Cine clip vs the same clip with
+# ONLY CST In + CST Out in Resolve, DaVinci/DaVinci): matched frames at
+# t=0.5/2/3.5s, MAE 0.134 -> 0.005. The fitted per-stage curve, applied
+# in LINEAR light at each CST, is:
+#   1. desaturate toward luma (chroma x 0.773) — DaVinci tone mapping
+#      is strongly desaturating, which is why Resolve's base looks
+#      faded vs a pure conversion, especially in blue;
+#   2. f(v) = LIFT + GAIN*v / (1 + max(v,0)/SHOULDER) — a lifted toe
+#      (blacks land ~0.10 display after both stages, the faded look),
+#      a midtone gain, and highlight compression.
+# Same parameters both stages (same Resolve method). This is an
+# approximation fitted to one scene's Resolve output, not Blackmagic's
+# formula; "None" keeps the pure conversion with no tone mapping.
+TONE_MAPPING_METHODS = ("DaVinci", "None")
+_DAVINCI_TM_LIFT = 0.00982
+_DAVINCI_TM_GAIN = 1.1777
+_DAVINCI_TM_SHOULDER = 0.3073
+_DAVINCI_TM_CHROMA = 0.7733
+_LUMA709 = np.array([0.2126, 0.7152, 0.0722])
 
-    Steps: decode transfer curve -> linear camera gamut -> matrix to linear
-    Rec.709 -> Gamma 2.4 encode -> clip to 0..1 for analysis/preview.
-    Highlight values above 1.0 in linear light are soft-compressed before
-    clipping so bright LOG highlights do not all slam to pure white; this is
-    an approximation of the tone mapping Resolve's CST Out would do, and is
-    one reason the preview is a prediction, not an exact match.
+
+def davinci_tone_map_linear(img: np.ndarray) -> np.ndarray:
+    """Approximate Resolve CST Tone Mapping = DaVinci, in linear light.
+
+    Desaturate toward luma, then lifted-toe / compressed-highlight
+    curve per channel. Monotonic; black (0) maps to the lift, not 0 —
+    that lifted, faded black is the signature of DaVinci tone mapping
+    in the user's Resolve CST-only export. Negative values pass
+    through the linear part (no hard clip).
     """
-    if profile.gamut == "Rec.709" and profile.gamma == "Rec.709":
-        # Already Rec.709-like: pass through (clip only).
-        return np.clip(img.astype(np.float32), 0.0, 1.0)
+    x = np.asarray(img, dtype=np.float64)
+    lum = x @ _LUMA709
+    x = lum[..., None] + (x - lum[..., None]) * _DAVINCI_TM_CHROMA
+    return (_DAVINCI_TM_LIFT
+            + _DAVINCI_TM_GAIN * x
+            / (1.0 + np.maximum(x, 0.0) / _DAVINCI_TM_SHOULDER))
+
+
+def _check_tone_mapping(method: str) -> str:
+    if method not in TONE_MAPPING_METHODS:
+        raise ValueError(
+            f"tone_mapping must be one of {TONE_MAPPING_METHODS}, "
+            f"got {method!r}")
+    return method
+
+
+def profile_to_working(img: np.ndarray, profile: Profile,
+                       tone_mapping: str = "DaVinci") -> np.ndarray:
+    """CST In model: camera profile -> DWG primaries / DI transfer.
+
+    Decode the camera transfer curve to scene-linear, matrix the linear
+    RGB from the camera gamut into DaVinci Wide Gamut, apply the CST
+    tone mapping in linear light (default DaVinci, matching the user's
+    Resolve CST In; "None" = pure conversion, negatives/super-whites
+    untouched), then encode with DaVinci Intermediate. No hard
+    clipping either way.
+    """
+    _check_tone_mapping(tone_mapping)
     linear_cam = decode_transfer(np.clip(img, 0.0, 1.0), profile.gamma)
-    linear_709 = apply_matrix(
-        linear_cam, gamut_conversion_matrix(profile.gamut, "Rec.709")
+    linear_dwg = apply_matrix(
+        linear_cam, gamut_conversion_matrix(profile.gamut, WORKING_GAMUT)
+    ).astype(np.float64)
+    if tone_mapping == "DaVinci":
+        linear_dwg = davinci_tone_map_linear(linear_dwg)
+    return davinci_intermediate_encode(linear_dwg)
+
+
+def rec709_to_working(img: np.ndarray) -> np.ndarray:
+    """Display Rec.709 Gamma 2.4 image -> DWG/DI working space.
+
+    Used to bring a display-referred image (e.g. a synthetic test clip
+    or an already-converted still) into the grading space.
+    """
+    linear_709 = gamma24_decode(np.clip(img, 0.0, 1.0))
+    linear_dwg = apply_matrix(
+        linear_709, gamut_conversion_matrix("Rec.709", WORKING_GAMUT)
     )
-    # Soft highlight shoulder above 0.85 linear, asymptote ~1.35.
-    x = linear_709.astype(np.float64)
+    return davinci_intermediate_encode(linear_dwg)
+
+
+def working_to_rec709(img: np.ndarray,
+                      tone_mapping: str = "DaVinci") -> np.ndarray:
+    """CST Out model: DWG/DI working space -> Rec.709 Gamma 2.4 display.
+
+    DI-decode to linear DWG, matrix to linear Rec.709, then approximate
+    Resolve's CST Out rendering (Tone Mapping = DaVinci, Gamut Mapping
+    = Saturation Compression):
+
+    - Gamut compression: colors outside Rec.709 are pulled toward
+      their own luma (desaturated) just enough to fit, instead of one
+      channel hard-clipping — this keeps hue stable in saturated
+      highlights/shadows, which is what "unnatural color" usually is.
+    - Tone mapping: a soft highlight shoulder in linear light rolls
+      super-whites toward 1.0 instead of slamming them to white, and
+      a gentle toe keeps slightly-negative values from crushing
+      abruptly.
+    - Gamma 2.4 encode, final clip to 0..1 for display/analysis.
+
+    Blackmagic does not publish the exact DaVinci tone/gamut mapping,
+    so this is a documented approximation, not a bit-exact CST. The
+    recipe cards tell the user the CST settings this model assumes.
+    """
+    _check_tone_mapping(tone_mapping)
+    linear_dwg = davinci_intermediate_decode(img)
+    x = apply_matrix(
+        linear_dwg, gamut_conversion_matrix(WORKING_GAMUT, "Rec.709")
+    ).astype(np.float64)
+    if tone_mapping == "DaVinci":
+        # Resolve CST Out Tone Mapping = DaVinci, calibrated model
+        # (see davinci_tone_map_linear). "None" keeps the pure
+        # conversion + gamut compression/shoulder below.
+        x = davinci_tone_map_linear(x)
+
+    # --- Gamut compression toward luma (per pixel) ---
+    lum = x @ np.array([0.2126, 0.7152, 0.0722])
+    deviation = x - lum[..., None]
+    # Largest chroma scale that keeps channels within [-0.02, 1.15]
+    # linear (a little headroom so the tone shoulder, not the gamut
+    # step, handles bright highlights). Only compress, never expand.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        headroom = np.where(
+            deviation > 1e-9,
+            (1.15 - lum[..., None]) / np.maximum(deviation, 1e-9),
+            np.where(deviation < -1e-9,
+                     (lum[..., None] + 0.02) / np.maximum(-deviation, 1e-9),
+                     np.inf))
+    scale = np.clip(headroom.min(axis=2), 0.0, 1.0)
+    # Soften the compression knee so colors near the gamut edge bend
+    # gradually rather than hitting a wall (saturation-compression feel).
+    scale = 1.0 - (1.0 - scale) ** 1.5
+    x = lum[..., None] + deviation * scale[..., None]
+
+    # --- Tone mapping: soft shoulder / toe in linear light ---
     hi = x > 0.85
-    x = np.where(hi, 0.85 + 0.5 * (1.0 - np.exp(-(x - 0.85) / 0.5)), x)
+    x = np.where(hi, 0.85 + 0.18 * (1.0 - np.exp(-(x - 0.85) / 0.18)), x)
+    lo = x < 0.0
+    x = np.where(lo, -0.02 * (1.0 - np.exp(x / 0.02)), x)
     encoded = gamma24_encode(np.maximum(x, 0.0))
     return np.clip(encoded, 0.0, 1.0).astype(np.float32)
+
+
+def profile_to_rec709(img: np.ndarray, profile: Profile,
+                      tone_mapping_in: str = "DaVinci",
+                      tone_mapping_out: str = "DaVinci") -> np.ndarray:
+    """Base conversion: CST In + CST Out with no grade in between.
+
+    This is what the user sees in Resolve with only the two CST nodes
+    enabled, and what the app's stage check calls "CST In+Out (no
+    grade)". For an already-Rec.709 profile it is (near-)identity.
+    """
+    return working_to_rec709(
+        profile_to_working(img, profile, tone_mapping_in),
+        tone_mapping_out)
 
 
 def rec709_to_profile(img: np.ndarray, profile: Profile) -> np.ndarray:

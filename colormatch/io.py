@@ -51,6 +51,27 @@ def downscale(img: np.ndarray, max_dim: int) -> np.ndarray:
     return np.asarray(pil, dtype=np.float32) / 255.0
 
 
+def downscale_float(img: np.ndarray, max_dim: int) -> np.ndarray:
+    """Downscale a float image WITHOUT clipping to 0..1.
+
+    Working-space (DWG/DI) images legitimately contain negative and
+    super-white values; the PIL uint8 path in `downscale` would
+    destroy them. Per-channel float resize via PIL mode "F".
+    """
+    h, w = img.shape[:2]
+    longest = max(h, w)
+    if longest <= max_dim:
+        return img.astype(np.float32)
+    scale = max_dim / longest
+    new_w, new_h = max(1, round(w * scale)), max(1, round(h * scale))
+    channels = []
+    for ch in range(img.shape[2]):
+        pil = Image.fromarray(img[..., ch].astype(np.float32), mode="F")
+        pil = pil.resize((new_w, new_h), Image.LANCZOS)
+        channels.append(np.asarray(pil, dtype=np.float32))
+    return np.stack(channels, axis=-1)
+
+
 def analysis_image(img: np.ndarray) -> np.ndarray:
     return downscale(img, config.ANALYSIS_MAX_DIM)
 

@@ -4,8 +4,24 @@ import numpy as np
 import pytest
 
 from colormatch.analysis import analyze
-from colormatch.pipeline import (Params, apply_params, estimate_params,
+from colormatch.color import rec709_to_working, working_to_rec709
+from colormatch.pipeline import (Params, apply_params, apply_params_working,
+                                 estimate_params,
                                  estimate_params_sequential, scale_params)
+
+
+def sequential(ref_display, clip_display):
+    """Sequential estimation now takes the clip in DWG/DI working
+    space; synthetic clips are display images, so convert first."""
+    return estimate_params_sequential(ref_display,
+                                      rec709_to_working(clip_display),
+                                      tone_mapping_out="None")
+
+
+def predicted_display(clip_display, params):
+    return working_to_rec709(apply_params_working(
+        rec709_to_working(clip_display), params,
+        tone_mapping_out="None"), "None")
 
 
 def synthetic_image(seed=3, size=128):
@@ -137,7 +153,7 @@ def test_warm_reference_vs_neutral_clip_saturation_is_safe():
     Saturation must stay gentle and warmth must come from white balance.
     """
     ref, clip = warm_reference_and_neutral_clip()
-    est = estimate_params_sequential(ref, clip)
+    est = sequential(ref, clip)
     # >1.35 here would again be composition-chasing: the clip's skin and
     # colorful pixels are already near reference chroma.
     assert est.saturation_factor <= 1.35
@@ -193,8 +209,8 @@ def test_matched_preview_gets_closer_to_reference():
     truth = Params(exposure_stops=0.8, contrast_slope=1.25,
                    saturation_factor=1.3, wb_gains=[1.15, 1.0, 0.9])
     ref = apply_params(clip, truth, include_finishing=False)
-    est = estimate_params_sequential(ref, clip)
-    predicted = apply_params(clip, est, include_finishing=False)
+    est = sequential(ref, clip)
+    predicted = predicted_display(clip, est)
     before = np.abs(ref - clip).mean()
     after = np.abs(ref - predicted).mean()
     assert after < before * 0.75
@@ -240,8 +256,8 @@ def test_sequential_refinement_closes_warmth_gap_safely():
     mean chroma) while saturation stays in the safe bound and no
     highlights clip."""
     ref, clip = warm_reference_and_neutral_clip()
-    est = estimate_params_sequential(ref, clip)
-    predicted = apply_params(clip, est, include_finishing=False)
+    est = sequential(ref, clip)
+    predicted = predicted_display(clip, est)
     ref_a, clip_a, pred_a = analyze(ref), analyze(clip), analyze(predicted)
 
     def cast_gap(a):
@@ -257,9 +273,9 @@ def test_sequential_refinement_closes_warmth_gap_safely():
 def test_sequential_identity_is_neutral():
     """Refinement must not invent a grade when clip already matches."""
     img = synthetic_image(seed=7)
-    est = estimate_params_sequential(img, img)
+    est = sequential(img, img)
     assert est.exposure_stops == pytest.approx(0.0, abs=0.05)
     assert est.saturation_factor == pytest.approx(1.0, abs=0.05)
     assert est.wb_gains == pytest.approx([1.0, 1.0, 1.0], abs=0.03)
-    predicted = apply_params(img, est, include_finishing=False)
+    predicted = predicted_display(img, est)
     assert np.abs(predicted - img).mean() < 0.01
