@@ -67,7 +67,7 @@ EXPOSURE_MIN_SKIN_FRACTION = 0.01
 #     the green gain.
 # If the preview's white balance change looks stronger than what the same
 # recipe does in Resolve, lower this. Typical sane range: 0.005 - 0.03.
-WB_GAIN_PER_LAB_UNIT = 0.012
+WB_GAIN_PER_LAB_UNIT = 0.0145  # v2: yellow (Lab b) was undershooting warm refs (pink-orange flaw)
 
 # Resolve Temperature units suggested per 1.0 unit of Lab b* difference.
 # Resolve's Temperature slider is roughly in "hundreds of Kelvin"-ish units
@@ -221,7 +221,7 @@ SPLIT_SHADOW_GLOBAL_CAST_WEIGHT = 0.7
 # by tonal zone and highlights rarely see the full offset).
 RESIDUAL_EXPOSURE_STRENGTH = 0.5
 RESIDUAL_EXPOSURE_MAX_STOPS = 0.35
-RESIDUAL_WB_STRENGTH = 0.7
+RESIDUAL_WB_STRENGTH = 0.85  # v2: stronger residual cast correction
 RESIDUAL_CONTRAST_STRENGTH = 0.6
 RESIDUAL_HIGHLIGHTS_SHADOWS_STRENGTH = 0.7
 RESIDUAL_SATURATION_STRENGTH = 0.8
@@ -296,7 +296,7 @@ GLOW_SUGGEST_DELTA = 0.03
 # do not need full resolution.
 ANALYSIS_MAX_DIM = 960
 # Preview images are downscaled to at most this longest side.
-PREVIEW_MAX_DIM = 1280
+PREVIEW_MAX_DIM = 960  # v2: faster toggle renders
 # Luma percentiles reported for every image.
 PERCENTILES = (1, 5, 25, 50, 75, 90, 95, 99)
 
@@ -329,7 +329,7 @@ REC709_STRONG_HIGHLIGHT = 0.88
 REC709_STRONG_BLACK = 0.03
 
 # ---------------------------------------------------------------------------
-# Finishing (Node 08) spatial defaults, 0-100 slider units. Dark 8-bit
+# Finishing (Node 09) spatial defaults, 0-100 slider units. Dark 8-bit
 # LOG grain is amplified by contrast/saturation, so a gentle default NR
 # plus mild sharpening reads closer to a Resolve export (whose H.264
 # compression smooths chroma grain). Preview-only: not in the LUT.

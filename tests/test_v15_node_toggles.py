@@ -50,11 +50,11 @@ def _current_predicted(clip, params):
 
 def test_node_list_matches_recipe_numbering():
     labels = [label for _, label, _ in NODE_DEFS]
-    assert labels[0].startswith("Node 00")
-    assert labels[-1].startswith("Node 99")
+    assert labels[0].startswith("Node 01")
+    assert labels[-1].startswith("Node 10")
     assert [label.split(" — ")[0] for label in labels] == [
-        "Node 00", "Node 01", "Node 02", "Node 03", "Node 04",
-        "Node 05", "Node 06", "Node 07", "Node 08", "Node 99"]
+        "Node 01", "Node 02", "Node 03", "Node 04", "Node 05",
+        "Node 06", "Node 07", "Node 08", "Node 09", "Node 10"]
 
 
 def test_all_nodes_on_equals_current_predicted():
@@ -109,7 +109,7 @@ def test_only_cst_nodes_on_is_base_conversion():
 
 
 def test_base_matches_resolve_cst_pair():
-    """Node 00 + Node 99 only vs user's Resolve CST-only export.
+    """Node 01 + Node 10 only vs user's Resolve CST-only export.
 
     Labels clarified 2026-12-15: the faded frame (resolve-t*.png,
     old filename) is the S-Log original; the contrasted frame

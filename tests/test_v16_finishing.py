@@ -1,4 +1,4 @@
-"""v1.6: Node 08 noise reduction + sharpen (preview-only spatial ops)."""
+"""v1.6: Node 09 noise reduction + sharpen (preview-only spatial ops)."""
 import cv2
 import numpy as np
 

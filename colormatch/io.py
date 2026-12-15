@@ -87,6 +87,14 @@ def image_to_png_bytes(img: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
+def image_to_jpeg_bytes(img: np.ndarray, quality: int = 88) -> bytes:
+    """Faster/smaller than PNG for preview display (v2 performance)."""
+    pil = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8))
+    buf = _io.BytesIO()
+    pil.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
 def ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 

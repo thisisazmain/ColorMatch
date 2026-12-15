@@ -113,9 +113,9 @@ def build_recipe(
 
     cards: list[Card] = []
 
-    # --- 00 CST In -------------------------------------------------------
+    # --- 01 CST In -------------------------------------------------------
     cards.append(Card(
-        node_label="00 CST In",
+        node_label="01 CST In",
         title="Color Space Transform (input)",
         reference_value="—",
         clip_value=f"{profile.resolve_input_color_space} / {profile.resolve_input_gamma}",
@@ -147,10 +147,10 @@ def build_recipe(
             "these CST nodes enabled — they should look very close.",
     ))
 
-    # --- 01 Exposure -----------------------------------------------------
+    # --- 02 Exposure -----------------------------------------------------
     stops = params.exposure_stops
     cards.append(Card(
-        node_label="01 Exposure",
+        node_label="02 Exposure",
         title="Exposure",
         reference_value=f"median luma {ref.median_luma_gamma:.3f}",
         clip_value=f"median luma {clip.median_luma_gamma:.3f}",
@@ -171,7 +171,7 @@ def build_recipe(
             "face.",
     ))
 
-    # --- 02 White Balance ------------------------------------------------
+    # --- 03 White Balance ------------------------------------------------
     da, db = params.wb_delta_ab
     temp = float(np.clip(db * const("TEMP_UNITS_PER_LAB_UNIT"),
                          -config.MAX_TEMP_DELTA, config.MAX_TEMP_DELTA))
@@ -179,7 +179,7 @@ def build_recipe(
                          -config.MAX_TINT_DELTA, config.MAX_TINT_DELTA))
     gains = params.wb_gains
     cards.append(Card(
-        node_label="02 White Balance",
+        node_label="03 White Balance",
         title="White Balance",
         reference_value=f"overall cast a* {(ref.global_cast_lab_ab or ref.midtone_lab_ab)[0]:+.1f}, b* {(ref.global_cast_lab_ab or ref.midtone_lab_ab)[1]:+.1f}",
         clip_value=f"overall cast a* {(clip.global_cast_lab_ab or clip.midtone_lab_ab)[0]:+.1f}, b* {(clip.global_cast_lab_ab or clip.midtone_lab_ab)[1]:+.1f}",
@@ -199,11 +199,11 @@ def build_recipe(
             "than from destructive global saturation.",
     ))
 
-    # --- 03 Contrast -----------------------------------------------------
+    # --- 04 Contrast -----------------------------------------------------
     slope = params.contrast_slope
     resolve_contrast = slope ** const("CONTRAST_EXPONENT")
     cards.append(Card(
-        node_label="03 Contrast",
+        node_label="04 Contrast",
         title="Contrast",
         reference_value=f"spread (p95-p5) {ref.contrast_spread:.3f}",
         clip_value=f"spread (p95-p5) {clip.contrast_spread:.3f}",
@@ -220,7 +220,7 @@ def build_recipe(
             "before fine highlight/shadow work.",
     ))
 
-    # --- 04 Highlights / Shadows -----------------------------------------
+    # --- 05 Highlights / Shadows -----------------------------------------
     lift = params.black_offset * config.LIFT_PER_BLACK_POINT_UNIT
     gain_off = (params.white_gain - 1.0) * config.GAIN_PER_WHITE_POINT_UNIT
     notes = []
@@ -229,7 +229,7 @@ def build_recipe(
     if clip.clipped_highlights:
         notes.append("Your clip has clipped highlights; no grade can recover detail there, only roll them off.")
     cards.append(Card(
-        node_label="04 Highlights / Shadows",
+        node_label="05 Highlights / Shadows",
         title="Highlights, shadows, black & white points",
         reference_value=f"black {ref.black_point:.3f}, white {ref.white_point:.3f}",
         clip_value=f"black {clip.black_point:.3f}, white {clip.white_point:.3f}",
@@ -249,12 +249,12 @@ def build_recipe(
             "does not drag the subject down with it.",
     ))
 
-    # --- 05 Saturation ----------------------------------------------------
+    # --- 06 Saturation ----------------------------------------------------
     sat_factor = params.saturation_factor
     resolve_sat = config.RESOLVE_SATURATION_DEFAULT * (
         1.0 + (sat_factor - 1.0) * const("SATURATION_EXPONENT"))
     cards.append(Card(
-        node_label="05 Saturation",
+        node_label="06 Saturation",
         title="Saturation",
         reference_value=f"colorful-pixel chroma {ref.colorful_mean_chroma:.1f} (whole-frame mean {ref.mean_chroma:.1f})",
         clip_value=f"colorful-pixel chroma {clip.colorful_mean_chroma:.1f} (whole-frame mean {clip.mean_chroma:.1f})",
@@ -278,7 +278,7 @@ def build_recipe(
             "global saturation posterizes 8-bit LOG skin.",
     ))
 
-    # --- 06 Color Shifts ---------------------------------------------------
+    # --- 07 Color Shifts ---------------------------------------------------
     shift_lines = []
     for i, (shift, satf) in enumerate(
             zip(params.hue_shifts, params.hue_sat_factors)):
@@ -288,7 +288,7 @@ def build_recipe(
                 f"Hue vs Sat x{satf:.2f}"
             )
     cards.append(Card(
-        node_label="06 Color Shifts",
+        node_label="07 Color Shifts",
         title="Per-hue color shifts",
         reference_value="per-hue chroma/hue measured (12 ranges)",
         clip_value="per-hue chroma/hue measured (12 ranges)",
@@ -303,7 +303,7 @@ def build_recipe(
             "cool shadows' are built.",
     ))
 
-    # --- 07 Split Toning ---------------------------------------------------
+    # --- 08 Split Toning ---------------------------------------------------
     def tint_words(tint_rgb):
         r, g, b = tint_rgb
         parts = []
@@ -318,7 +318,7 @@ def build_recipe(
         return ", ".join(parts) if parts else "nearly neutral"
 
     cards.append(Card(
-        node_label="07 Split Toning",
+        node_label="08 Split Toning",
         title="Split toning",
         reference_value=(
             f"shadow cast a* {ref.shadow_lab_ab[0]:+.1f} b* {ref.shadow_lab_ab[1]:+.1f}; "
@@ -357,7 +357,7 @@ def build_recipe(
             "reference without lifting the black point.",
     ))
 
-    # --- 08 Finishing -------------------------------------------------------
+    # --- 09 Finishing -------------------------------------------------------
     fin = params.finishing
     suggestions = []
     if fin.get("grain"):
@@ -372,7 +372,7 @@ def build_recipe(
     nr = float(fin.get("noise_reduction", 35))
     sharp = float(fin.get("sharpen", 25))
     cards.append(Card(
-        node_label="08 Finishing (parallel, optional)",
+        node_label="09 Finishing (parallel, optional)",
         title="Noise reduction + sharpen + finishing",
         reference_value=(
             f"grain {fin.get('ref_grain', 0):.3f}, glow {fin.get('ref_glow', 0):.3f}, "
@@ -384,7 +384,7 @@ def build_recipe(
                + ("; " + "; ".join(suggestions) if suggestions else "")),
         instruction=(
             f"Noise reduction {nr:.0f}/100 and sharpen {sharp:.0f}/100 "
-            "are in the app preview (Node 08) but are NOT in the LUT "
+            "are in the app preview (Node 09) but are NOT in the LUT "
             "(a LUT is color-only). In Resolve: CST does not denoise "
             "or sharpen by itself. For NR, use the Color page Motion "
             "Effects / Noise Reduction controls if your free Resolve "
@@ -412,9 +412,9 @@ def build_recipe(
             "disturbing the grade underneath.",
     ))
 
-    # --- 99 CST Out ----------------------------------------------------------
+    # --- 10 CST Out ----------------------------------------------------------
     cards.append(Card(
-        node_label="99 CST Out",
+        node_label="10 CST Out",
         title="Color Space Transform (output)",
         reference_value="Rec.709 / Gamma 2.4",
         clip_value="DaVinci Wide Gamut / DaVinci Intermediate (working space)",
@@ -440,15 +440,15 @@ def build_recipe(
     ))
 
     node_tree = [
-        "Serial chain: 00 CST In -> 01 Exposure -> 02 White Balance -> "
-        "03 Contrast -> 04 Highlights/Shadows -> 05 Saturation -> "
-        "06 Color Shifts -> 07 Split Toning -> 99 CST Out.",
-        "Parallel node: 08 Finishing (noise reduction + sharpen + "
+        "Serial chain: 01 CST In -> 02 Exposure -> 03 White Balance -> "
+        "04 Contrast -> 05 Highlights/Shadows -> 06 Saturation -> "
+        "07 Color Shifts -> 08 Split Toning -> 10 CST Out.",
+        "Parallel node: 09 Finishing (noise reduction + sharpen + "
         "grain/glow/vignette) branches from "
-        "after 07 Split Toning and mixes back before 99 CST Out.",
+        "after 08 Split Toning and mixes back before 10 CST Out.",
         "Optional shortcut: the exported .cube LUT now lives in the "
         "DWG/Intermediate working space — apply it in ONE node between "
-        "00 CST In and 99 CST Out instead of nodes 01-07 (less "
+        "01 CST In and 10 CST Out instead of nodes 02-08 (less "
         "editable, same look). Do not apply it after CST Out.",
         "Stage check: disable nodes 01-08 to see CST In+Out only; "
         "compare with the app's stage-check preview before grading.",

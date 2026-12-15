@@ -1,7 +1,7 @@
 """33-point .cube LUT export of the pipeline.
 
 The LUT operates in the DWG/DI working space (v1.4): in Resolve, apply
-it in a node BETWEEN 00 CST In and 99 CST Out, because that is the
+it in a node BETWEEN 01 CST In and 10 CST Out, because that is the
 space ColorMatch now grades and previews in. (Before v1.4 it was a
 Rec.709-space LUT applied after CST Out.) Pure functions, no UI code.
 """
@@ -29,7 +29,7 @@ def generate_cube_lut(
     1 = full pipeline). Noise reduction, sharpening and
     grain/glow/vignette are spatial effects and cannot live in a
     color-only LUT, so they are excluded — apply them in Resolve
-    per the Node 08 recipe card. Output values are
+    per the Node 09 recipe card. Output values are
     clipped to the .cube 0..1 domain; the recipe nodes remain the
     recommended editable path for values outside it.
     """
@@ -48,7 +48,7 @@ def generate_cube_lut(
         f"# Apply BETWEEN CST In (Tone Mapping = {tone_mapping_in}) and "
         f"CST Out (Tone Mapping = {tone_mapping_out}); the LUT itself "
         "contains only the color grade nodes, not the CSTs and not "
-        "Node 08 noise reduction/sharpening (spatial, preview-only).",
+        "Node 09 noise reduction/sharpening (spatial, preview-only).",
         f"LUT_3D_SIZE {size}",
         "DOMAIN_MIN 0.0 0.0 0.0",
         "DOMAIN_MAX 1.0 1.0 1.0",

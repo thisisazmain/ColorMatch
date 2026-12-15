@@ -23,7 +23,7 @@ def recheck_advice(ref: Analysis, graded: Analysis) -> list[str]:
                 f"Exposure: still {abs(stops):.2f} stops too "
                 f"{'dark' if stops > 0 else 'bright'} — make the image "
                 f"{direction} by about {abs(stops):.2f} stops "
-                "(01 Exposure node)."
+                "(02 Exposure node)."
             )
         else:
             advice.append("Exposure: median brightness matches well.")
@@ -35,7 +35,7 @@ def recheck_advice(ref: Analysis, graded: Analysis) -> list[str]:
             f"White balance: still slightly too "
             f"{'cool/blue' if db > 0 else 'warm/yellow'} — move Temperature "
             f"{'up (warmer)' if db > 0 else 'down (cooler)'} a little "
-            "(02 White Balance node)."
+            "(03 White Balance node)."
         )
     if abs(da) >= 1.0:
         advice.append(
@@ -50,10 +50,10 @@ def recheck_advice(ref: Analysis, graded: Analysis) -> list[str]:
         ratio = ref.contrast_spread / max(clip_spread, 1e-6)
         if ratio > 1.08:
             advice.append("Contrast: still flatter than the reference — "
-                          "raise Contrast a little (03 Contrast node).")
+                          "raise Contrast a little (04 Contrast node).")
         elif ratio < 0.92:
             advice.append("Contrast: still punchier than the reference — "
-                          "lower Contrast a little (03 Contrast node).")
+                          "lower Contrast a little (04 Contrast node).")
         else:
             advice.append("Contrast: tonal spread matches well.")
 
@@ -61,7 +61,7 @@ def recheck_advice(ref: Analysis, graded: Analysis) -> list[str]:
         ratio = ref.mean_chroma / graded.mean_chroma
         if ratio > 1.1:
             advice.append("Saturation: still more muted than the reference "
-                          "— raise Saturation a little (05 Saturation node).")
+                          "— raise Saturation a little (06 Saturation node).")
         elif ratio < 0.9:
             advice.append("Saturation: still more colorful than the "
                           "reference — lower Saturation a little.")
@@ -77,12 +77,12 @@ def recheck_advice(ref: Analysis, graded: Analysis) -> list[str]:
     if ref.faded_blacks and graded.black_point < ref.black_point - 0.03:
         advice.append(
             "The reference has faded/lifted blacks; yours are deeper — "
-            "raise Lift a little (04 Highlights/Shadows node)."
+            "raise Lift a little (05 Highlights/Shadows node)."
         )
     if graded.looks_like_log:
         advice.append(
             "Warning: this graded still still looks like LOG (flat, lifted "
-            "blacks, washed out). Check that 00 CST In and 99 CST Out are "
+            "blacks, washed out). Check that 01 CST In and 10 CST Out are "
             "both enabled and set correctly."
         )
     return advice

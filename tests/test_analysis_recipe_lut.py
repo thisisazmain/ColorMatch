@@ -90,14 +90,14 @@ def test_recipe_cards_include_cst_in_and_out():
         mask_advice=["example advice"],
     )
     labels = [c.node_label for c in recipe.cards]
-    assert labels[0] == "00 CST In"
-    assert labels[-1] == "99 CST Out"
+    assert labels[0] == "01 CST In"
+    assert labels[-1] == "10 CST Out"
     assert "Sony S-Gamut3.Cine" in recipe.cards[0].instruction
     assert "DaVinci Wide Gamut" in recipe.cards[0].instruction
     assert "Rec.709" in recipe.cards[-1].instruction
     assert "Gamma 2.4" in recipe.cards[-1].instruction
     md = recipe.to_markdown()
-    assert "01 Exposure" in md and "example advice" in md
+    assert "02 Exposure" in md and "example advice" in md
     assert recipe.to_json()
 
 

@@ -53,7 +53,7 @@ final judgment). It is a fast starting point, not a guaranteed exact match.
 
 Manual CST node chain in DaVinci YRGB (matches how the user already works):
 
-1. `00 CST In` — Input: selected camera gamut/gamma
+1. `01 CST In` — Input: selected camera gamut/gamma
    (e.g. Sony S-Gamut3.Cine / Sony S-Log3; S-Log2 uses S-Gamut).
    Output: DaVinci Wide Gamut / DaVinci Intermediate.
    For iPhone/Android Rec.709 input, CST In converts Rec.709/Gamma 2.4
@@ -61,7 +61,7 @@ Manual CST node chain in DaVinci YRGB (matches how the user already works):
    so all grading nodes behave the same way.
 2. Grading nodes (recipe steps) sit between CST In and CST Out, working in
    DaVinci Wide Gamut / DaVinci Intermediate.
-3. `99 CST Out` — Input: DaVinci Wide Gamut / DaVinci Intermediate.
+3. `10 CST Out` — Input: DaVinci Wide Gamut / DaVinci Intermediate.
    Output: Rec.709 / Gamma 2.4.
 
 ColorMatch itself converts the selected input profile to a Rec.709-like

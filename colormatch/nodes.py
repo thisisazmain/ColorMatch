@@ -1,14 +1,14 @@
 """Node-wise bypass rendering — the app mirror of Resolve's node tree.
 
 The recipe tells the user to build serial nodes in Resolve:
-00 CST In -> 01 Exposure -> ... -> 08 Finishing -> 99 CST Out.
+01 CST In -> 02 Exposure -> ... -> 09 Finishing -> 10 CST Out.
 This module renders the preview through that same chain with any node
 bypassed (turned off), exactly like disabling a node in Resolve, so
 the user can check what each node does.
 
 Plain-language rule (v1.5): the FINAL image the user judges is the
-Rec.709 image after Node 99. The middle preview is also Rec.709
-(Node 00 + Node 99 only, no grade). Only when Node 99 is turned off
+Rec.709 image after Node 10. The middle preview is also Rec.709
+(Node 01 + Node 10 only, no grade). Only when Node 10 is turned off
 does the preview stop being final Rec.709 — that state is labeled.
 """
 
@@ -22,26 +22,26 @@ from .pipeline import (STEP_LABELS, STEP_ORDER, Params, apply_params,
 
 # (key, node label exactly as in recipe.py, one-line plain caption)
 NODE_DEFS: list[tuple[str, str, str]] = [
-    ("cst_in", "Node 00 — CST In",
+    ("cst_in", "Node 01 — CST In",
      "Converts your camera LOG into the grading space. "
      "Not the final look by itself."),
-    ("exposure", "Node 01 — Exposure",
+    ("exposure", "Node 02 — Exposure",
      "Overall brightness, in stops."),
-    ("white_balance", "Node 02 — White Balance",
+    ("white_balance", "Node 03 — White Balance",
      "Warm/cool color balance."),
-    ("contrast", "Node 03 — Contrast",
+    ("contrast", "Node 04 — Contrast",
      "How punchy or flat the image is."),
-    ("highlights_shadows", "Node 04 — Highlights / Shadows",
+    ("highlights_shadows", "Node 05 — Highlights / Shadows",
      "Bright parts, dark parts, black and white points."),
-    ("saturation", "Node 05 — Saturation",
+    ("saturation", "Node 06 — Saturation",
      "How colorful the image is."),
-    ("color_shifts", "Node 06 — Color Shifts",
+    ("color_shifts", "Node 07 — Color Shifts",
      "Individual colors moved toward the reference."),
-    ("split_toning", "Node 07 — Split Toning + Skin",
+    ("split_toning", "Node 08 — Split Toning + Skin",
      "Tint in shadows/highlights; skin matched separately."),
-    ("finishing", "Node 08 — Finishing (optional)",
+    ("finishing", "Node 09 — Finishing (optional)",
      "Noise reduction + sharpen, plus grain/glow/vignette."),
-    ("cst_out", "Node 99 — CST Out",
+    ("cst_out", "Node 10 — CST Out",
      "Converts the grade to Rec.709 — the final image you judge."),
 ]
 
@@ -65,9 +65,9 @@ def render_with_nodes(
     """Render the preview with the given nodes on/off.
 
     Returns (image, is_final_rec709). All nodes on == the normal
-    predicted final Rec.709 image. Node 00 off: the grade is applied
+    predicted final Rec.709 image. Node 01 off: the grade is applied
     to the raw camera signal as-is (no input conversion), like
-    bypassing CST In in Resolve. Node 99 off: the working-space
+    bypassing CST In in Resolve. Node 10 off: the working-space
     image is shown raw (flat/gray) and is_final_rec709 is False.
     """
     enabled = all_nodes_on()
@@ -96,7 +96,7 @@ def render_with_nodes(
 
     # Finishing is spatial/display-side in the model (applied after
     # CST Out when it is on; on the raw working image when bypassed,
-    # so toggling Node 08 still shows its effect either way).
+    # so toggling Node 09 still shows its effect either way).
     if enabled.get("finishing", True):
         finishing_only = scale_params(
             node_params, 1.0, {},
@@ -112,7 +112,7 @@ def base_rec709(
     tone_mapping_in: str = "DaVinci",
     tone_mapping_out: str = "DaVinci",
 ) -> np.ndarray:
-    """Your clip in Rec.709 with NO grade: Node 00 + Node 99 only."""
+    """Your clip in Rec.709 with NO grade: Node 01 + Node 10 only."""
     enabled = {key: key in ("cst_in", "cst_out") for key in NODE_KEYS}
     image, _ = render_with_nodes(
         clip_raw, profile, Params(), enabled,
