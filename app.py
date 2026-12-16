@@ -1,4 +1,4 @@
-"""ColorMatch v2.6 — single-page color workspace.
+"""ColorMatch v2.7 — single-page color workspace.
 
 Left: viewer (final Rec.709 large, reference/converted strip, scopes).
 Right: grade controls and the serial node list 01-10; each node row
@@ -28,6 +28,7 @@ from colormatch.analysis import analyze
 from colormatch.color import (DEFAULT_PROFILE_KEY, PROFILES,
                               profile_to_working, working_to_rec709)
 from colormatch.diagnostics import grade_health, match_confidence
+from colormatch.drx import POWERGRADE_README, build_powergrade_zip
 from colormatch.io import (analysis_image, downscale, downscale_float,
                            extract_video_frame, image_to_jpeg_bytes,
                            load_image_bytes, preview_image,
@@ -47,8 +48,12 @@ STATE_DIR = Path.home() / ".colormatch"
 LAST_SELECTION_FILE = STATE_DIR / "last_selection.json"
 PRESETS_FILE = STATE_DIR / "presets.json"
 CALIBRATION_FILE = STATE_DIR / "calibration.json"
-APP_VERSION = "2.6"
+APP_VERSION = "2.7"
 CHANGELOG = [
+    ("2.7", "Automatic node tree (PowerGrade ZIP), cleaner "
+            "main screen, low-light-aware exposure. Download PowerGrade ZIP in "
+            "Send to DaVinci, import in Gallery PowerGrade album, "
+            "Apply Grade — Node 01-10 created for you."),
     ("2.6", "Faster estimation/preview, undo/redo, guided start, "
             "match-confidence warning, plain error messages."),
     ("2.5", "Editable node sliders, Versions A/B/C, skin qualifier, "
@@ -64,14 +69,14 @@ CSS = """
 <style>
 .stApp {background:#191b1e; color:#cfd3d9; font-size:14px;}
 section[data-testid="stSidebar"] {display:none;}
-.block-container {padding:0.8rem 1.2rem 2rem; max-width:1600px;}
+.block-container {padding:0.6rem 1.4rem 2rem; max-width:1500px;}
 h1,h2,h3,h4 {color:#e8eaed !important; font-weight:600;}
 .cm-topbar {display:flex;justify-content:space-between;align-items:baseline;
  border-bottom:1px solid #33363c;padding:2px 0 8px;margin-bottom:10px;}
 .cm-logo {font-size:17px;font-weight:650;color:#e8eaed;letter-spacing:.04em;}
 .cm-ver {color:#8b9099;font-size:12px;letter-spacing:.06em;}
 .cm-label {color:#8b9099;font-size:11px;font-weight:650;letter-spacing:.14em;
- text-transform:uppercase;margin:14px 0 6px;}
+ text-transform:uppercase;margin:18px 0 8px;}
 .cm-label:first-child {margin-top:0;}
 .cm-viewer {border:1px solid #3a3e45;background:#101214;padding:4px;}
 .cm-detail {border:1px solid #3a3e45;border-left:2px solid #c98a2d;
@@ -615,13 +620,11 @@ def main() -> None:
                    "original, not a converted export.")
 
     confidence = match_confidence(ref_analysis, clip_analysis)
-    if confidence.level == "high":
-        st.markdown(f'<div class="cm-muted">{confidence.title}. '
-                    f'{confidence.suggestion}</div>',
-                    unsafe_allow_html=True)
-    else:
-        st.warning(f"{confidence.title}. {confidence.detail} "
-                   f"{confidence.suggestion}")
+    if confidence.level == "low":
+        st.warning(f"{confidence.title}. {confidence.suggestion}")
+    with st.expander("Match confidence"):
+        st.markdown(f"**{confidence.title}.** {confidence.detail} "
+                    f"{confidence.suggestion}")
 
     node_keys = [k for k, _, _ in NODE_DEFS]
     node_labels = {k: label for k, label, _ in NODE_DEFS}
@@ -642,46 +645,48 @@ def main() -> None:
         separate_skin = g2.toggle(
             "Separate skin", True, key="cm_separate_skin",
             help="Protect skin; match skin separately from surroundings.")
-        st.slider("Skin protection %", 0, 95,
-                  key="cm_skin_protection",
-                  help="How much saturation/color shifts are held back "
-                       "on skin. Check coverage with the Skin "
-                       "qualifier viewer mode.")
-        _label("Versions — save a look, flip to compare")
-        versions = st.session_state.get("cm_versions", {})
-        vcols = st.columns(3)
-        for col, letter in zip(vcols, "ABC"):
-            col.markdown(
-                f'<div class="cm-muted">Version {letter}'
-                f'{" · saved" if letter in versions else ""}</div>',
-                unsafe_allow_html=True)
-            b1, b2 = col.columns(2)
-            b1.button("Save", key=f"save_version_{letter}",
-                      on_click=_save_version, args=(letter,),
+        with st.expander("Advanced / Tools"):
+            st.slider("Skin protection %", 0, 95,
+                      key="cm_skin_protection",
+                      help="How much saturation/color shifts are held back "
+                           "on skin. Check coverage with the Skin "
+                           "qualifier viewer mode.")
+            _label("Versions — save a look, flip to compare")
+            versions = st.session_state.get("cm_versions", {})
+            vcols = st.columns(3)
+            for col, letter in zip(vcols, "ABC"):
+                col.markdown(
+                    f'<div class="cm-muted">Version {letter}'
+                    f'{" · saved" if letter in versions else ""}</div>',
+                    unsafe_allow_html=True)
+                b1, b2 = col.columns(2)
+                b1.button("Save", key=f"save_version_{letter}",
+                          on_click=_save_version, args=(letter,),
+                          use_container_width=True)
+                b2.button("Load", key=f"load_version_{letter}",
+                          on_click=_load_version, args=(letter,),
+                          disabled=letter not in versions,
+                          use_container_width=True)
+            u1, u2, u3 = st.columns(3)
+            u1.button("Undo", key="cm_undo_btn", on_click=_undo,
+                      use_container_width=True,
+                      help="Undo the last slider/toggle change.")
+            u2.button("Redo", key="cm_redo_btn", on_click=_redo,
                       use_container_width=True)
-            b2.button("Load", key=f"load_version_{letter}",
-                      on_click=_load_version, args=(letter,),
-                      disabled=letter not in versions,
-                      use_container_width=True)
-        u1, u2, u3 = st.columns(3)
-        u1.button("Undo", key="cm_undo_btn", on_click=_undo,
-                  use_container_width=True,
-                  help="Undo the last slider/toggle change.")
-        u2.button("Redo", key="cm_redo_btn", on_click=_redo,
-                  use_container_width=True)
-        u3.button("Reset all", key="reset_all",
-                  on_click=_reset_all_edits, use_container_width=True,
-                  help="Back to the auto grade.")
-        st.radio("Preview quality", ["Balanced", "Fast"],
-                 horizontal=True, key="cm_preview_quality",
-                 help="Fast renders a smaller preview while you "
-                      "adjust. Recipe and LUT values do not change.")
-        step_strength = {}
-        with st.expander("Node strength"):
-            for step in STEP_ORDER:
-                step_strength[step] = st.slider(
-                    STEP_LABELS[step], 0, 100, 100,
-                    key=f"st_{step}") / 100.0
+            u3.button("Reset all", key="reset_all",
+                      on_click=_reset_all_edits, use_container_width=True,
+                      help="Back to the auto grade.")
+            st.radio("Preview quality", ["Balanced", "Fast"],
+                     horizontal=True, key="cm_preview_quality",
+                     help="Fast renders a smaller preview while you "
+                          "adjust. Recipe and LUT values do not change.")
+            step_strength = {}
+            _label("Node strength")
+            if True:  # node strength, inside Advanced / Tools
+                for step in STEP_ORDER:
+                    step_strength[step] = st.slider(
+                        STEP_LABELS[step], 0, 100, 100,
+                        key=f"st_{step}") / 100.0
 
         params = _params_from_edits(cache["params"])
         scaled = scale_params(params, global_strength, step_strength,
@@ -871,44 +876,76 @@ def main() -> None:
             wipe_img[:, :split] = clip_base[:h, :split]
             st.image(image_to_jpeg_bytes(wipe_img),
                      use_container_width=True)
-        _label("Scopes — final")
-        scope_key = json.dumps(scaled.to_dict(), sort_keys=True,
-                               default=str)
-        scope_png = cache.setdefault("scope_png", {})
-        s_final = downscale(predicted, 480)
-        if scope_key not in scope_png:
-            import io as _io
-            pngs = []
-            for fig in (vectorscope_figure(s_final, "Vectorscope"),
-                        waveform_figure(s_final, "Waveform")):
-                buf = _io.BytesIO()
-                fig.savefig(buf, format="png", dpi=110)
-                pngs.append(buf.getvalue())
-            scope_png.clear()
-            scope_png[scope_key] = pngs
-        sc1, sc2 = st.columns(2)
-        sc1.image(scope_png[scope_key][0], use_container_width=True)
-        sc2.image(scope_png[scope_key][1], use_container_width=True)
-        with st.expander("Scopes — reference comparison"):
-            s_ref = downscale(ref_prev, 480)
-            s_base = downscale(clip_base, 480)
-            st.pyplot(histogram_figure({"Reference": s_ref,
-                                        "Converted": s_base,
-                                        "Final": s_final}))
-            r1, r2 = st.columns(2)
-            r1.pyplot(vectorscope_figure(s_ref, "Reference vectorscope"))
-            r2.pyplot(waveform_figure(s_ref, "Reference waveform"))
-            st.markdown(
-                '<div class="cm-muted">Vectorscope: rings are saturation, '
-                'R/Y/G/C/B/M boxes are color targets, dashed line is skin '
-                'tones.</div>', unsafe_allow_html=True)
+        with st.expander("Scopes"):
+            scope_key = json.dumps(scaled.to_dict(), sort_keys=True,
+                                   default=str)
+            scope_png = cache.setdefault("scope_png", {})
+            s_final = downscale(predicted, 480)
+            if scope_key not in scope_png:
+                import io as _io
+                pngs = []
+                for fig in (vectorscope_figure(s_final, "Vectorscope"),
+                            waveform_figure(s_final, "Waveform")):
+                    buf = _io.BytesIO()
+                    fig.savefig(buf, format="png", dpi=110)
+                    pngs.append(buf.getvalue())
+                scope_png.clear()
+                scope_png[scope_key] = pngs
+            sc1, sc2 = st.columns(2)
+            sc1.image(scope_png[scope_key][0], use_container_width=True)
+            sc2.image(scope_png[scope_key][1], use_container_width=True)
+            if True:  # reference comparison, inside Scopes
+                s_ref = downscale(ref_prev, 480)
+                s_base = downscale(clip_base, 480)
+                st.pyplot(histogram_figure({"Reference": s_ref,
+                                            "Converted": s_base,
+                                            "Final": s_final}))
+                r1, r2 = st.columns(2)
+                r1.pyplot(vectorscope_figure(s_ref, "Reference vectorscope"))
+                r2.pyplot(waveform_figure(s_ref, "Reference waveform"))
+                st.markdown(
+                    '<div class="cm-muted">Vectorscope: rings are saturation, '
+                    'R/Y/G/C/B/M boxes are color targets, dashed line is skin '
+                    'tones.</div>', unsafe_allow_html=True)
 
-    # ---- Send to DaVinci: two clear paths ----
+    # ---- Send to DaVinci: PowerGrade first, then manual paths ----
     _label("Send to DaVinci")
+    st.markdown("#### Automatic node tree — PowerGrade (recommended)")
     st.markdown(
-        '<div class="cm-muted">Free Resolve does not let an outside '
-        'app create nodes automatically. These are the two fastest '
-        'manual paths — pick one.</div>', unsafe_allow_html=True)
+        '<div class="cm-muted">Download the ZIP, unzip it, and keep '
+        'the .drx + .dpx pair inside its folder. In Resolve: Color '
+        'page &gt; Gallery &gt; PowerGrade album &gt; right-click '
+        '&gt; Import &gt; select the .dpx (Options &gt; DPX if '
+        'grayed out) &gt; right-click the still &gt; Apply Grade. '
+        'Node 01–10 are created on your clip. Node 07 is empty and '
+        'Node 09 is bypassed for manual finishing.</div>',
+        unsafe_allow_html=True)
+    drx_key = json.dumps(
+        {"params": scaled.to_dict(), "enabled": node_enabled,
+         "profile": profile_key, "calibration": calibration},
+        sort_keys=True, default=str)
+    if st.button("Prepare PowerGrade ZIP", key="prepare_powergrade",
+                 help="Builds the .drx + .dpx pair for the current "
+                      "grade, node toggles and camera profile."):
+        try:
+            st.session_state["cm_powergrade"] = (
+                drx_key,
+                build_powergrade_zip(scaled, profile, predicted,
+                                     node_enabled, calibration))
+        except Exception:
+            st.error("PowerGrade could not be built. The LUT and "
+                     "editable node paths below still work.")
+    powergrade = st.session_state.get("cm_powergrade")
+    if powergrade and powergrade[0] == drx_key:
+        st.download_button(
+            "Download PowerGrade ZIP (automatic Node 01–10)",
+            powergrade[1], file_name="colormatch-grade.zip",
+            mime="application/zip", key="dl_powergrade",
+            type="primary")
+    elif powergrade:
+        st.markdown('<div class="cm-muted">Grade changed — prepare '
+                    'the PowerGrade again.</div>',
+                    unsafe_allow_html=True)
     send_a, send_b = st.columns(2, gap="large")
     with send_a:
         st.markdown("#### A · Fast LUT path (3 nodes)")
@@ -932,8 +969,15 @@ def main() -> None:
                     scaled, intensity=1.0, separate_skin=separate_skin,
                     tone_mapping_in=tone_mapping_in,
                     tone_mapping_out=tone_mapping_out)
+                powergrade_zip = build_powergrade_zip(
+                    scaled, profile, predicted, node_enabled,
+                    calibration)
                 buf = _io_module.BytesIO()
                 with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                    with zipfile.ZipFile(
+                            _io_module.BytesIO(powergrade_zip)) as pz:
+                        for name in pz.namelist():
+                            z.writestr(name, pz.read(name))
                     z.writestr("colormatch.cube", lut_text)
                     z.writestr("recipe.md", recipe.to_markdown())
                     z.writestr("recipe.txt", recipe.to_markdown())
@@ -942,11 +986,11 @@ def main() -> None:
                     z.writestr("reference.jpg",
                                image_to_jpeg_bytes(ref_prev, 92))
                     z.writestr("README.txt",
+                               "Automatic: colormatch-grade/ "
+                               "PowerGrade — see its README.txt.\n"
                                "A Fast LUT: CST In node, LUT node, "
                                "CST Out node.\nB Editable: build "
-                               "Node 01-10 from recipe.md.\nFree "
-                               "Resolve cannot auto-create nodes "
-                               "from an outside app.\n")
+                               "Node 01-10 from recipe.md.\n")
                 st.session_state["cm_package"] = (
                     json.dumps(scaled.to_dict(), sort_keys=True,
                                default=str), lut_text, buf.getvalue())
@@ -961,7 +1005,7 @@ def main() -> None:
                                file_name="colormatch.cube",
                                mime="text/plain", key="dl_lut_fast")
             st.download_button(
-                "Download package ZIP (LUT + recipe + stills)",
+                "Download package ZIP (PowerGrade + LUT + recipe + stills)",
                 package[2], file_name="colormatch_package.zip",
                 mime="application/zip", key="dl_package")
         elif package:
@@ -994,6 +1038,7 @@ def main() -> None:
                                         sel_idx + 1)],))
 
     # ---- bottom: secondary, collapsed ----
+    _label("Advanced / Tools")
     with st.expander("Grade health"):
         health_key = json.dumps(scaled.to_dict(), sort_keys=True,
                                 default=str)
@@ -1131,6 +1176,13 @@ def _changelog() -> None:
 def _how_to_apply() -> None:
     with st.expander("How to apply in DaVinci Resolve (free version)"):
         st.markdown("""
+**Automatic (recommended):** Send to DaVinci > Prepare PowerGrade
+ZIP > Download. Unzip, keep the .drx + .dpx pair inside its folder.
+Resolve Color page > Gallery > PowerGrade album > right-click >
+Import > select the .dpx (Options > DPX if grayed out) >
+right-click the still > Apply Grade. Node 01-10 appear on your clip.
+
+**Manual alternative:**
 1. Color page. Create serial nodes in order, label them:
    `01 CST In` → `02 Exposure` → `03 White Balance` → `04 Contrast` →
    `05 Highlights / Shadows` → `06 Saturation` → `07 Color Shifts` →
@@ -1141,8 +1193,8 @@ def _how_to_apply() -> None:
 4. Masks/power windows by hand where advised; finish skin by eye.
 5. Export a graded still and use Re-check at the bottom of this page.
 
-Free Resolve cannot be controlled by an outside app; the recipe is a
-strong starting point, final 10–15% is yours.
+The PowerGrade is a strong starting point; Node 07 hue shifts and
+Node 09 finishing are manual, and the final 10–15% is yours.
 """)
 
 

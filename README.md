@@ -9,9 +9,11 @@ measures both images and gives you a recipe: one card per node with exact
 values and a one-line "why", a predicted preview, scopes, and a re-check
 loop for after you grade.
 
-It works with the **free** version of DaVinci Resolve because it never tries
-to control Resolve. You create the nodes by hand and type in the values;
-ColorMatch does the measuring and calculating. Think of it as a fast,
+It works with the **free** version of DaVinci Resolve. Since v2.7 it can
+also generate a **PowerGrade** (.drx + .dpx pair): import it in the
+Gallery PowerGrade album, Apply Grade, and Node 01–10 are created on
+your clip automatically — no typing values one by one. The manual
+recipe and LUT paths are still there if you prefer them. Think of it as a fast,
 explainable starting point that does most of the match, leaving you the
 final 10–15% (masks and finishing) by eye. Node 09 finishing includes Noise reduction (default 35) and Sharpen (default 25) sliders for dark LOG grain; they are preview-only spatial ops, excluded from the color-only LUT, with Resolve equivalents in the Node 09 recipe card.
 
@@ -98,12 +100,20 @@ send it back with a note about what you clicked.
    image check exposure (False color), crushed/clipped detail
    (Clipping), and skin-protection coverage (Skin qualifier, with a
    Skin protection % slider in the Grade panel).
-4. **Send to DaVinci** (section under the viewer): **A · Fast LUT
-   path** — CST In node, LUT node, CST Out node, with a checklist and
-   one-click package ZIP (LUT + recipe + final/reference stills); or
+4. **Send to DaVinci** (section under the viewer):
+   **Automatic node tree — PowerGrade (recommended)**: Prepare
+   PowerGrade ZIP, download, unzip, and keep the .drx + .dpx pair
+   inside its `colormatch-grade` folder (importing loose files can
+   fail). In Resolve: Color page > Gallery > PowerGrade album >
+   right-click > Import > select the `.dpx` (Options > DPX if grayed
+   out) > right-click the still > Apply Grade. Node 01–10 appear on
+   your clip with the current grade, node toggles and camera profile.
+   Node 07 hue shifts are intentionally empty and Node 09 finishing
+   is bypassed for manual work. Also **A · Fast LUT path** — CST In
+   node, LUT node, CST Out node, with a checklist and one-click
+   package ZIP (PowerGrade + LUT + recipe + stills); or
    **B · Editable nodes path** — Node 01-10 one at a time with simple
-   values, copy block, done checkbox and progress. Free Resolve does
-   not let an outside app create nodes automatically. Undo/Redo are
+   values, copy block, done checkbox and progress. Undo/Redo are
    in the Grade panel; a match-confidence note warns when the
    reference and clip are very different scenes. There is no
    autosave — Versions A/B/C and exports are how you keep a look.
@@ -145,9 +155,16 @@ real work because each step stays editable; the LUT is a fast shortcut.
 
 ## Honest limitations
 
-- **It cannot create nodes for you.** External scripting is Studio-only in
-  Resolve, and even then the API cannot create nodes or masks. You create
-  nodes and masks by hand; ColorMatch tells you exactly what to set.
+- **PowerGrade limits.** The generated PowerGrade carries Node 01–10
+  with exposure, temperature/tint, contrast/pivot/curve,
+  shadows/highlights, black/white lift/gain, saturation and split
+  toning. Node 07 per-hue shifts are left empty (malformed hue curves
+  can crash Resolve), Node 09 NR/grain/glow/halation/vignette is
+  bypassed for manual finishing, and skin-protection/separate-skin
+  tint are not separate qualifier nodes. CST Tone Mapping is left at
+  Resolve's default (DaVinci); set it manually if you use None.
+  S-Gamut3.Cine was verified in free Resolve 21.2.1; check Node 01
+  after import for other profiles. Masks are still yours to draw.
 - **It is not an exact match.** A single reference image of a different
   scene, usually compressed 8-bit, cannot determine a perfect grade. It
   measures the look (brightness, contrast, cast, saturation, per-hue color,

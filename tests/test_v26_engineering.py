@@ -17,7 +17,7 @@ APP = pathlib.Path(__file__).resolve().parents[1].joinpath(
 
 
 def test_version_and_no_autosave():
-    assert 'APP_VERSION = "2.6"' in APP
+    assert 'APP_VERSION = "2.7"' in APP
     assert "autosave" not in APP.lower()
     assert "cm_undo" in APP and "cm_redo" in APP
     assert "Start here" in APP
@@ -61,4 +61,4 @@ def test_send_to_davinci_paths():
     assert "Fast LUT path (3 nodes)" in APP
     assert "Editable nodes path" in APP
     assert "colormatch_package.zip" in APP
-    assert "cannot auto-create" in APP or "does not let" in APP
+    assert "Download PowerGrade ZIP" in APP

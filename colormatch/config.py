@@ -51,6 +51,18 @@ EXPOSURE_ANCHOR_HEADROOM_STOPS = 0.75
 # Skin anchor is trusted only when both images have at least this fraction
 # of skin-mask pixels.
 EXPOSURE_MIN_SKIN_FRACTION = 0.01
+# Scene-intent (low-key) exposure, v2.7: when BOTH reference and clip
+# are dark with deep blacks and restrained highlights, the shot was
+# made for low light. Global exposure lift then destroys the mood
+# (lifted gray blacks, harsh skin) even if percentile ratios ask for
+# it — composition, not exposure. Positive global lift is capped at
+# LOW_KEY_MAX_EXPOSURE_STOPS for a fully low-key pair, and the excess
+# is transferred to a gentle shadows/midtones lift instead. Color
+# matching (WB/saturation/split tone) is NOT damped.
+LOW_KEY_MEDIAN_GAMMA = 0.18   # both medians below this = dark scene
+LOW_KEY_P95_GAMMA = 0.45      # both p95 below this = restrained highs
+LOW_KEY_MAX_EXPOSURE_STOPS = 0.40
+LOW_KEY_SKIN_HEADROOM_STOPS = 0.20
 
 # Resolve exposure guidance: we suggest using the Primaries "Gain" wheel /
 # Offset and express the change in stops plus a gain multiplier

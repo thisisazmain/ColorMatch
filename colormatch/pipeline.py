@@ -108,6 +108,28 @@ def _weighted_quantile(values: list[float], weights: list[float],
     return float(np.interp(q, cumulative, v))
 
 
+def low_key_score(ref: Analysis, clip: Analysis) -> float:
+    """0..1: how strongly ref+clip read as intentional low light.
+
+    Both frames dark (median), highlights restrained (p95), blacks
+    deep (p5/black point). One bright frame is enough to score low:
+    matching a bright reference from a dark clip still needs lift.
+    """
+    def dark(value, limit):
+        return float(np.clip((limit - value) / limit, 0.0, 1.0))
+    score = min(
+        dark(ref.median_luma_gamma, config.LOW_KEY_MEDIAN_GAMMA),
+        dark(clip.median_luma_gamma, config.LOW_KEY_MEDIAN_GAMMA),
+        dark(ref.percentiles_gamma.get("p95", 1.0),
+             config.LOW_KEY_P95_GAMMA),
+        dark(clip.percentiles_gamma.get("p95", 1.0),
+             config.LOW_KEY_P95_GAMMA),
+    )
+    deep_blacks = 1.0 if (ref.black_point < 0.03
+                          and clip.black_point < 0.03) else 0.5
+    return float(np.clip(score * 1.6, 0.0, 1.0) * deep_blacks)
+
+
 def estimate_exposure_stops(ref: Analysis, clip: Analysis) -> float:
     """Robust exposure estimate, in stops, moving `clip` toward `ref`.
 
@@ -157,6 +179,19 @@ def estimate_exposure_stops(ref: Analysis, clip: Analysis) -> float:
                 if label in ("skin", "p95")]
         if caps:
             stops = min(stops, min(caps))
+        # Scene intent: a low-key pair was shot for mood. Cap global
+        # lift and let shadows/midtones do the gentle work instead;
+        # skin already placed near the reference must not be pushed.
+        score = low_key_score(ref, clip)
+        if score > 0.25:
+            cap = (config.MAX_EXPOSURE_STOPS
+                   + (config.LOW_KEY_MAX_EXPOSURE_STOPS
+                      - config.MAX_EXPOSURE_STOPS) * score)
+            if skin_stops is not None:
+                cap = min(cap, max(
+                    0.0, skin_stops
+                    + config.LOW_KEY_SKIN_HEADROOM_STOPS))
+            stops = min(stops, cap)
         stops = max(stops, 0.0)
     else:
         # Darkening is less destructive than brightening (no noise
@@ -1085,6 +1120,25 @@ def estimate_params_sequential(
                                    separate_skin, tone_mapping_out)
     final = _compose_residual(final, residual)
     base_display = working_to_rec709(clip_working, tone_mapping_out)
+    # Low-key total cap: the residual pass must not re-add the global
+    # lift the scene-intent cap removed. Excess becomes a gentle
+    # shadows/midtones lift, preserving deep blacks and mood.
+    score = low_key_score(ref, analyze(base_display, exclude_rect))
+    if score > 0.25 and final.exposure_stops > 0:
+        cap = (config.MAX_EXPOSURE_STOPS
+               + (config.LOW_KEY_MAX_EXPOSURE_STOPS
+                  - config.MAX_EXPOSURE_STOPS) * score)
+        if final.exposure_stops > cap:
+            excess = final.exposure_stops - cap
+            final.exposure_stops = cap
+            final.shadow_offset = float(np.clip(
+                final.shadow_offset + min(0.035, excess * 0.04),
+                -0.15, 0.15))
+            lift = min(0.015, excess * 0.015)
+            final.curve_offsets = [
+                float(np.clip(v + (lift if 1 <= i <= 3 else 0.0),
+                              -0.10, 0.10))
+                for i, v in enumerate(final.curve_offsets)]
     final.finishing = estimate_params(
         ref, analyze(base_display, exclude_rect)).finishing
     final = _apply_guardrails(ref, clip_working, final, separate_skin,
