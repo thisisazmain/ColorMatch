@@ -123,3 +123,69 @@ def base_rec709(
         tone_mapping_in=tone_mapping_in,
         tone_mapping_out=tone_mapping_out)
     return image
+
+
+def meaningful_node_keys(params: Params,
+                         node_enabled: dict[str, bool] | None = None,
+                         include_all: bool = False) -> list[str]:
+    """Adaptive node count (v2.8): only nodes this clip needs.
+
+    CST In/Out are always included (LOG conversion in/out). A grade
+    node is included only when its effect is meaningful (thresholds
+    mirror recipe.py's skip logic) AND its toggle is on. Neutral or
+    empty nodes are omitted everywhere — UI list, recipe, checklist
+    and the .drx PowerGrade — and the rest renumber sequentially.
+    ``include_all`` is the Advanced "show all nodes" override.
+    """
+    if include_all:
+        return list(NODE_KEYS)
+    enabled = all_nodes_on()
+    if node_enabled:
+        enabled.update(node_enabled)
+    fin = params.finishing or {}
+
+    def _amount(key: str) -> float:
+        amount = fin.get(f"{key}_amount")
+        if amount is None:
+            amount = 25 if fin.get(key) else 0
+        return float(amount or 0)
+
+    meaningful = {
+        "exposure": abs(params.exposure_stops) >= 0.05,
+        "white_balance": (
+            max((abs(g - 1.0) for g in params.wb_gains), default=0) >= 0.02
+            or max((abs(v) for v in params.wb_delta_ab), default=0) >= 0.5),
+        "contrast": (
+            abs(params.contrast_slope - 1.0) >= 0.02
+            or any(abs(v) >= 0.005 for v in params.curve_offsets)),
+        "highlights_shadows": (
+            abs(params.shadow_offset) >= 0.01
+            or abs(params.highlight_offset) >= 0.01
+            or abs(params.black_offset) >= 0.005
+            or abs(params.white_gain - 1.0) >= 0.005),
+        "saturation": abs(params.saturation_factor - 1.0) >= 0.03,
+        "color_shifts": (
+            any(abs(v) >= 2.0 for v in params.hue_shifts)
+            or any(abs(v - 1.0) >= 0.08 for v in params.hue_sat_factors)),
+        "split_toning": any(
+            abs(v) > 0.004
+            for tint in (params.split_shadow_tint,
+                         params.split_highlight_tint, params.skin_tint)
+            for v in tint),
+        "finishing": (
+            float(fin.get("noise_reduction", 0) or 0) >= 1
+            or float(fin.get("sharpen", 0) or 0) >= 1
+            or any(_amount(k) >= 1
+                   for k in ("grain", "glow", "halation", "vignette"))),
+    }
+    keys = ["cst_in"]
+    keys += [k for k in GRADE_STEP_KEYS
+             if meaningful.get(k) and enabled.get(k, True)]
+    keys.append("cst_out")
+    return keys
+
+
+def node_display_name(key: str) -> str:
+    """Short clear label without the fixed number, e.g. 'Exposure'."""
+    label = dict((k, lbl) for k, lbl, _ in NODE_DEFS)[key]
+    return label.split("—", 1)[1].strip()

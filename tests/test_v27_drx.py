@@ -38,13 +38,13 @@ def test_structure_matches_proven_envelope():
     for tag in ("FieldsBlob", "GalleryPath", "Vsr", "BtThumnail",
                 "ClipThumbnails", "pClipFullVer", "pTrackVer"):
         assert tag in s["tags"]
+    # Adaptive (v2.8): empty Color Shifts + Finishing omitted.
     assert [n["label"] for n in s["nodes"]] == [
         "01 CST In", "02 Exposure", "03 White Balance", "04 Contrast",
-        "05 Highlights Shadows", "06 Saturation", "07 Color Shifts",
-        "08 Split Toning", "09 Finishing manual", "10 CST Out"]
-    assert s["connections"] == 9
-    assert s["nodes"][8]["enabled"] is False  # Node 09 bypassed
-    assert all(n["enabled"] for i, n in enumerate(s["nodes"]) if i != 8)
+        "05 Highlights Shadows", "06 Saturation",
+        "07 Split Toning", "08 CST Out"]
+    assert s["connections"] == 7
+    assert all(n["enabled"] for n in s["nodes"])
     assert len(dpx) == 8302592
     assert dpx[:4] == b"SDPX"
     assert struct.unpack_from(">I", dpx, 4)[0] == 8192  # data offset
@@ -63,12 +63,12 @@ def test_param_mapping_matches_proven_values():
     assert nodes[4]["controls"][2248147216] == pytest.approx(-12)
     assert nodes[4]["controls"][2248147217] == pytest.approx(18)
     assert nodes[5]["controls"][100663301] == pytest.approx(1.26)
-    assert nodes[7]["controls"][100663320] == pytest.approx(0.012)
-    assert nodes[7]["controls"][100663325] == pytest.approx(1.03)
+    assert nodes[6]["controls"][100663320] == pytest.approx(0.012)
+    assert nodes[6]["controls"][100663325] == pytest.approx(1.03)
     assert nodes[0]["cst"]["inputColorSpace"] == "SGAMUT3CINE_COLORSPACE"
     assert nodes[0]["cst"]["inputGamma"] == "SONY_SLOG3_GAMMA"
-    assert nodes[9]["cst"]["outputColorSpace"] == "REC709_COLORSPACE"
-    assert nodes[9]["cst"]["outputGamma"] == "TWOPOINTFOUR_GAMMA"
+    assert nodes[-1]["cst"]["outputColorSpace"] == "REC709_COLORSPACE"
+    assert nodes[-1]["cst"]["outputGamma"] == "TWOPOINTFOUR_GAMMA"
 
 
 def test_node_toggles_and_black_white_points():
@@ -78,8 +78,9 @@ def test_node_toggles_and_black_white_points():
                               node_enabled={"saturation": False,
                                             "cst_in": False})
     nodes = parse_drx_summary(drx)["nodes"]
-    assert nodes[0]["enabled"] is False
-    assert nodes[5]["enabled"] is False
+    # CST always on in export; toggled-off Saturation omitted.
+    assert nodes[0]["enabled"] is True
+    assert not any("Saturation" in n["label"] for n in nodes)
     assert nodes[4]["controls"][100663320] == pytest.approx(0.03)
     assert nodes[4]["controls"][100663325] == pytest.approx(1.05)
 
@@ -109,13 +110,13 @@ def test_zip_folder_pair_and_readme():
             "colormatch-grade/colormatch-grade.dpx",
             "colormatch-grade/README.txt"]
         readme = z.read("colormatch-grade/README.txt").decode()
-        assert readme == POWERGRADE_README
+        assert readme.startswith(POWERGRADE_README)
         for phrase in ("keep them together", "PowerGrade album",
                        "Options", "DPX", "Apply Grade"):
             assert phrase in readme
         summary = parse_drx_summary(
             z.read("colormatch-grade/colormatch-grade.drx"))
-        assert len(summary["nodes"]) == 10
+        assert len(summary["nodes"]) == 8  # adaptive subset
 
 
 def test_resolve_values_clamped():
@@ -129,7 +130,7 @@ def test_resolve_values_clamped():
 
 def test_app_wires_powergrade_and_version():
     app = open("app.py", encoding="utf-8").read()
-    assert 'APP_VERSION = "2.7"' in app
+    assert 'APP_VERSION = "2.8"' in app
     assert "Download PowerGrade ZIP" in app
     assert "build_powergrade_zip" in app
     assert "PowerGrade + LUT" in app

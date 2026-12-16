@@ -49,18 +49,19 @@ def test_neutral_nodes_skip_and_cst_rows():
 
 def test_markdown_simple_with_why_collapsed():
     md = _recipe(Params(wb_delta_ab=[11.2, 7.4])).to_markdown()
-    assert "## Node 03 — White Balance" in md
+    # Adaptive: only CST In + White Balance + CST Out for this grade.
+    assert "## Node 02 — White Balance" in md
     assert "In Resolve: **Color Wheels > Primaries**" in md
     assert "1. **Temperature:** +133" in md
     assert "2. **Tint:** +67" in md
     assert "Done. Makes the image warmer." in md
-    assert "Leave at default — skip this node." in md
+    assert "Leave at default — skip this node." not in md
     # Lab detail exists only inside the collapsed why block.
     assert md.index("a*") > md.index("Why these numbers?")
 
 
 def test_app_simple_detail_panel():
-    assert 'APP_VERSION = "2.7"' in APP
+    assert 'APP_VERSION = "2.8"' in APP
     assert "Why these numbers?" in APP
     assert "Type this in Resolve" not in APP
     assert "_render_card_simple" in APP

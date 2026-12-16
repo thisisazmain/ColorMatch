@@ -1,4 +1,4 @@
-"""ColorMatch v2.7 — single-page color workspace.
+"""ColorMatch v2.8 — single-page color workspace.
 
 Left: viewer (final Rec.709 large, reference/converted strip, scopes).
 Right: grade controls and the serial node list 01-10; each node row
@@ -35,7 +35,8 @@ from colormatch.io import (analysis_image, downscale, downscale_float,
                            probe_video_duration)
 from colormatch.lut import generate_cube_lut
 from colormatch.masks import residual_grid_advice
-from colormatch.nodes import NODE_DEFS, render_with_nodes
+from colormatch.nodes import (NODE_DEFS, meaningful_node_keys,
+                             node_display_name, render_with_nodes)
 from colormatch.pipeline import (STEP_LABELS, STEP_ORDER,
                                  estimate_params_sequential, scale_params)
 from colormatch.recheck import recheck_advice
@@ -48,8 +49,14 @@ STATE_DIR = Path.home() / ".colormatch"
 LAST_SELECTION_FILE = STATE_DIR / "last_selection.json"
 PRESETS_FILE = STATE_DIR / "presets.json"
 CALIBRATION_FILE = STATE_DIR / "calibration.json"
-APP_VERSION = "2.7"
+APP_VERSION = "2.8"
 CHANGELOG = [
+    ("2.8", "Modern professional redesign + adaptive node count: "
+            "only the nodes your clip needs (not always 10) in the "
+            "list, recipe and PowerGrade, renumbered in order. "
+            "Send to DaVinci is three clear option cards — "
+            "PowerGrade (automatic), Fast LUT, Editable Nodes. "
+            "Advanced > Show all nodes brings back the full tree."),
     ("2.7", "Automatic node tree (PowerGrade ZIP), cleaner "
             "main screen, low-light-aware exposure. Download PowerGrade ZIP in "
             "Send to DaVinci, import in Gallery PowerGrade album, "
@@ -64,48 +71,172 @@ CHANGELOG = [
     ("1.8", "Correct S-Log to Rec.709 converter."),
 ]
 
-# Muted neutral grays, thin borders, one accent. No decoration.
+# Modern dark professional design system (v2.8): one amber accent,
+# refined type/spacing, rounded cards, polished controls, no chrome.
 CSS = """
 <style>
-.stApp {background:#191b1e; color:#cfd3d9; font-size:14px;}
-section[data-testid="stSidebar"] {display:none;}
-.block-container {padding:0.6rem 1.4rem 2rem; max-width:1500px;}
-h1,h2,h3,h4 {color:#e8eaed !important; font-weight:600;}
-.cm-topbar {display:flex;justify-content:space-between;align-items:baseline;
- border-bottom:1px solid #33363c;padding:2px 0 8px;margin-bottom:10px;}
-.cm-logo {font-size:17px;font-weight:650;color:#e8eaed;letter-spacing:.04em;}
-.cm-ver {color:#8b9099;font-size:12px;letter-spacing:.06em;}
-.cm-label {color:#8b9099;font-size:11px;font-weight:650;letter-spacing:.14em;
- text-transform:uppercase;margin:18px 0 8px;}
-.cm-label:first-child {margin-top:0;}
-.cm-viewer {border:1px solid #3a3e45;background:#101214;padding:4px;}
-.cm-detail {border:1px solid #3a3e45;border-left:2px solid #c98a2d;
- background:#1e2024;padding:10px 12px;margin-top:8px;}
-.cm-detail h4 {margin:0 0 4px;font-size:14px;}
-.cm-muted {color:#8b9099;font-size:12px;}
-.stButton>button,.stDownloadButton>button {background:#23262b;color:#cfd3d9;
- border:1px solid #3a3e45;border-radius:3px;font-size:13px;}
-.stButton>button:hover,.stDownloadButton>button:hover {
- border-color:#565c66;color:#fff;}
-/* Node rows: left-aligned, compact, selected = accent edge only. */
-.st-key-cm_nodes .stButton>button {justify-content:flex-start;
- text-align:left;min-height:34px;padding:4px 10px;white-space:pre;
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+:root{--cm-bg:#0e1013;--cm-panel:#16191e;--cm-panel2:#1b1f26;--cm-line:#262c36;
+--cm-line2:#333b48;--cm-text:#eef1f6;--cm-body:#c3cad6;--cm-muted:#8b95a7;
+--cm-accent:#e8a33d;--cm-accent2:#f4bc63;--cm-accent-ink:#241806;
+--cm-radius:14px;--cm-shadow:0 10px 30px rgba(0,0,0,.35);}
+html,body,.stApp{font-family:'Inter',-apple-system,'Segoe UI',sans-serif !important;}
+.stApp{background:radial-gradient(1100px 520px at 18% -8%,#1d2129 0%,var(--cm-bg) 55%) fixed,var(--cm-bg);
+ color:var(--cm-body);font-size:14px;-webkit-font-smoothing:antialiased;}
+/* Hide Streamlit chrome: Deploy button, menu, footer, decoration. */
+header[data-testid="stHeader"],[data-testid="stToolbar"],
+[data-testid="stDecoration"],[data-testid="stStatusWidget"],
+#MainMenu,footer,section[data-testid="stSidebar"]{display:none !important;}
+.block-container{padding:1.1rem 1.6rem 2.6rem;max-width:1520px;}
+h1,h2,h3,h4{color:var(--cm-text) !important;font-weight:700;letter-spacing:-.01em;}
+p,li{line-height:1.55;}
+::selection{background:rgba(232,163,61,.35);}
+/* ---- app bar ---- */
+.cm-topbar{display:flex;justify-content:space-between;align-items:center;gap:16px;
+ background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,0)),var(--cm-panel);
+ border:1px solid var(--cm-line);border-radius:16px;padding:14px 18px;
+ margin-bottom:16px;box-shadow:var(--cm-shadow);}
+.cm-brand{display:flex;align-items:center;gap:13px;min-width:0;}
+.cm-mark{width:40px;height:40px;border-radius:11px;flex:0 0 auto;display:flex;
+ align-items:center;justify-content:center;font-weight:800;font-size:15px;
+ letter-spacing:.02em;color:var(--cm-accent-ink);
+ background:linear-gradient(135deg,var(--cm-accent2),var(--cm-accent) 55%,#c97e1e);
+ box-shadow:0 6px 18px rgba(232,163,61,.28);}
+.cm-logo{font-size:19px;font-weight:800;color:var(--cm-text);letter-spacing:-.02em;line-height:1.1;}
+.cm-tagline{font-size:12px;color:var(--cm-muted);margin-top:2px;white-space:nowrap;
+ overflow:hidden;text-overflow:ellipsis;}
+.cm-topmeta{display:flex;align-items:center;gap:8px;flex:0 0 auto;}
+.cm-ver{color:var(--cm-body);font-size:11px;font-weight:700;letter-spacing:.12em;
+ border:1px solid var(--cm-line2);border-radius:999px;padding:6px 11px;background:#101318;}
+.cm-pill{display:inline-flex;align-items:center;gap:7px;color:#a9d8b4;font-size:11px;
+ font-weight:650;letter-spacing:.04em;border:1px solid rgba(105,190,130,.35);
+ background:rgba(105,190,130,.08);border-radius:999px;padding:6px 11px;}
+.cm-pill i{width:7px;height:7px;border-radius:50%;background:#69be82;
+ box-shadow:0 0 0 3px rgba(105,190,130,.18);}
+/* ---- labels & cards ---- */
+.cm-label{color:var(--cm-muted);font-size:11px;font-weight:700;letter-spacing:.16em;
+ text-transform:uppercase;margin:20px 0 10px;}
+.cm-label:first-child{margin-top:0;}
+div[data-testid="stVerticalBlockBorderWrapper"]{background:linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,0)),var(--cm-panel);
+ border:1px solid var(--cm-line) !important;border-radius:var(--cm-radius) !important;
+ padding:6px 8px;box-shadow:0 4px 18px rgba(0,0,0,.22);}
+.cm-viewer{border:1px solid var(--cm-line2);background:#08090b;padding:6px;
+ border-radius:var(--cm-radius);box-shadow:var(--cm-shadow);}
+.cm-detail{border:1px solid var(--cm-line);border-left:3px solid var(--cm-accent);
+ background:var(--cm-panel2);padding:13px 15px;margin-top:10px;border-radius:12px;}
+.cm-detail h4{margin:0;font-size:15px;}
+.cm-muted{color:var(--cm-muted);font-size:12.5px;line-height:1.55;}
+.cm-empty{border:1px dashed var(--cm-line2);background:var(--cm-panel);
+ border-radius:var(--cm-radius);padding:22px 24px;margin-top:16px;}
+.cm-empty h4{margin:0 0 6px;font-size:16px;}
+/* images */
+[data-testid="stImage"] img{border-radius:10px;border:1px solid var(--cm-line);}
+[data-testid="stImageCaption"]{color:var(--cm-muted);font-size:12px;font-weight:550;}
+/* ---- buttons: primary / secondary / download ---- */
+.stButton>button,.stDownloadButton>button{font-family:inherit;font-weight:650;
+ font-size:13.5px;border-radius:10px;padding:.55rem 1.05rem;min-height:42px;
+ transition:all .16s ease;border:1px solid var(--cm-line2);
+ background:linear-gradient(180deg,#242a34,#1c212a);color:var(--cm-text);
+ box-shadow:0 2px 8px rgba(0,0,0,.25);}
+.stButton>button:hover,.stDownloadButton>button:hover{border-color:#4a5468;
+ color:#fff;transform:translateY(-1px);box-shadow:0 6px 16px rgba(0,0,0,.35);}
+.stButton>button:active,.stDownloadButton>button:active{transform:translateY(0);}
+.stButton>button:focus-visible,.stDownloadButton>button:focus-visible{
+ outline:2px solid var(--cm-accent);outline-offset:2px;box-shadow:none;}
+.stButton>button[kind="primary"],.stDownloadButton>button[kind="primary"]{
+ background:linear-gradient(180deg,var(--cm-accent2),var(--cm-accent));
+ border-color:#b97c22;color:var(--cm-accent-ink);
+ box-shadow:0 6px 20px rgba(232,163,61,.30);}
+.stButton>button[kind="primary"]:hover,.stDownloadButton>button[kind="primary"]:hover{
+ background:linear-gradient(180deg,#ffc978,#f0ab45);border-color:#d18f2a;color:#1c1204;}
+.stButton>button:disabled,.stDownloadButton>button:disabled{opacity:.42;transform:none;}
+/* ---- inputs / selects / uploader ---- */
+[data-testid="stTextInput"] input,[data-testid="stNumberInput"] input,
+[data-baseweb="select"]>div{background:#101318 !important;color:var(--cm-text) !important;
+ border:1px solid var(--cm-line2) !important;border-radius:10px !important;}
+[data-testid="stTextInput"] input:focus{border-color:var(--cm-accent) !important;
+ box-shadow:0 0 0 3px rgba(232,163,61,.18) !important;}
+[data-testid="stFileUploaderDropzone"]{background:#101318 !important;
+ border:1.5px dashed #39424f !important;border-radius:12px !important;
+ padding:14px !important;transition:border-color .16s ease,background .16s ease;}
+[data-testid="stFileUploaderDropzone"]:hover{border-color:var(--cm-accent) !important;
+ background:#131720 !important;}
+[data-testid="stFileUploaderDropzone"] button{border-radius:9px !important;
+ font-weight:650 !important;}
+[data-testid="stFileUploaderFile"]{background:var(--cm-panel2);border-radius:10px;}
+label[data-testid="stWidgetLabel"] p{font-size:12px;color:var(--cm-muted);font-weight:600;}
+/* radio / checkbox / toggle / slider */
+[data-testid="stRadio"] label,[data-testid="stCheckbox"] label{color:var(--cm-body);font-size:13px;}
+[data-baseweb="radio"] div:first-child,[data-baseweb="checkbox"] div:first-child{
+ border-color:#4a5468 !important;}
+[data-testid="stSlider"] [data-baseweb="slider"] div[role="slider"]{
+ background:var(--cm-accent) !important;border:2px solid #ffe1ae !important;
+ box-shadow:0 2px 8px rgba(232,163,61,.45);}
+[data-testid="stSlider"] [data-testid="stTickBar"]{color:var(--cm-muted);}
+div[data-testid="stToggle"]{padding-top:5px;}
+div[data-testid="stToggle"] label span[data-baseweb="toggle"] div{
+ background:#39424f !important;}
+div[data-testid="stToggle"] input:checked+div{background:var(--cm-accent) !important;}
+/* expanders / alerts / progress / code */
+div[data-testid="stExpander"]{border:1px solid var(--cm-line);border-radius:12px;
+ background:var(--cm-panel);overflow:hidden;}
+div[data-testid="stExpander"] summary{font-weight:650;color:var(--cm-text);
+ padding:11px 14px;}
+div[data-testid="stExpander"] summary:hover{color:var(--cm-accent2);}
+[data-testid="stAlert"]{border-radius:12px;border:1px solid var(--cm-line2);}
+[data-testid="stProgress"] div[role="progressbar"]>div{background:var(--cm-accent) !important;}
+[data-testid="stCode"]{border-radius:10px;border:1px solid var(--cm-line);}
+/* ---- node rows ---- */
+.st-key-cm_nodes .stButton>button{justify-content:flex-start;text-align:left;
+ min-height:40px;padding:7px 13px;white-space:pre;border-radius:10px;
+ font-variant-numeric:tabular-nums;background:#14181f;
+ box-shadow:none;font-size:13px;}
+.st-key-cm_nodes .stButton>button:hover{background:#1a1f28;transform:none;}
+.st-key-cm_nodes .stButton>button[kind="primary"]{
+ background:linear-gradient(90deg,rgba(232,163,61,.20),rgba(232,163,61,.07));
+ border:1px solid var(--cm-accent);color:#ffe9c4;box-shadow:none;}
+/* node detail steps table */
+.cm-steps{width:100%;border-collapse:separate;border-spacing:0;margin:8px 0 10px;
+ border:1px solid var(--cm-line);border-radius:10px;overflow:hidden;}
+.cm-steps td{padding:9px 12px;border-bottom:1px solid var(--cm-line);
+ background:#14181f;font-size:15px;color:var(--cm-text);
  font-variant-numeric:tabular-nums;}
-.st-key-cm_nodes .stButton>button[kind="primary"] {background:#2b2620;
- border:1px solid #c98a2d;color:#f0e6d6;}
-div[data-testid="stToggle"] {padding-top:6px;}
-label[data-testid="stWidgetLabel"] p {font-size:12px;color:#9ba1ab;}
-.cm-steps {width:100%;border-collapse:collapse;margin:6px 0 8px;}
-.cm-steps td {padding:7px 10px;border-bottom:1px solid #33363c;
- font-size:16px;color:#e8eaed;font-variant-numeric:tabular-nums;}
-.cm-steps td.n {color:#8b9099;width:28px;font-size:13px;}
-.cm-steps td.v {text-align:right;font-weight:650;white-space:nowrap;}
-.cm-loc {color:#9ba1ab;font-size:13px;margin:2px 0 4px;}
-.cm-done {color:#cfd3d9;font-size:14px;margin:4px 0 2px;}
-div[data-testid="stExpander"] {border:1px solid #33363c;border-radius:3px;
- background:#1c1e22;}
+.cm-steps tr:last-child td{border-bottom:none;}
+.cm-steps td.n{color:var(--cm-accent2);width:30px;font-size:12.5px;font-weight:700;}
+.cm-steps td.v{text-align:right;font-weight:700;white-space:nowrap;}
+.cm-loc{color:var(--cm-muted);font-size:12.5px;margin:2px 0 4px;}
+.cm-done{color:var(--cm-body);font-size:13.5px;margin:5px 0 2px;}
+/* ---- Send to DaVinci option cards ---- */
+.cm-send-head{display:flex;align-items:baseline;justify-content:space-between;
+ gap:14px;margin:26px 0 4px;}
+.cm-send-head h3{margin:0;font-size:19px;}
+.cm-send-sub{color:var(--cm-muted);font-size:13px;margin:0 0 14px;}
+.cm-card-badge{display:inline-block;font-size:10.5px;font-weight:800;
+ letter-spacing:.13em;text-transform:uppercase;color:var(--cm-accent-ink);
+ background:linear-gradient(180deg,var(--cm-accent2),var(--cm-accent));
+ border-radius:999px;padding:4px 10px;margin-bottom:10px;}
+.cm-card-badge.ghost{color:var(--cm-muted);background:transparent;
+ border:1px solid var(--cm-line2);}
+.cm-card-title{font-size:16.5px;font-weight:750;color:var(--cm-text);
+ letter-spacing:-.01em;margin:0 0 5px;}
+.cm-card-desc{color:var(--cm-muted);font-size:13px;line-height:1.55;margin:0 0 12px;
+ min-height:40px;}
+.cm-mini-steps{margin:0 0 14px;padding:0;list-style:none;counter-reset:cmstep;}
+.cm-mini-steps li{counter-increment:cmstep;position:relative;color:var(--cm-body);
+ font-size:13px;line-height:1.5;padding:5px 0 5px 30px;}
+.cm-mini-steps li::before{content:counter(cmstep);position:absolute;left:0;top:5px;
+ width:19px;height:19px;border-radius:50%;background:#232a35;color:var(--cm-accent2);
+ border:1px solid var(--cm-line2);font-size:11px;font-weight:750;
+ display:flex;align-items:center;justify-content:center;}
+.st-key-cm_send_power div[data-testid="stVerticalBlockBorderWrapper"]{
+ border-color:rgba(232,163,61,.55) !important;
+ background:linear-gradient(180deg,rgba(232,163,61,.07),rgba(232,163,61,0) 55%),var(--cm-panel);
+ box-shadow:0 12px 34px rgba(0,0,0,.38);}
+@media (max-width:900px){.cm-tagline{display:none;}
+ .block-container{padding:0.8rem 0.9rem 2rem;}}
 </style>
 """
+
 
 
 def _read_json(path, default):
@@ -166,10 +297,11 @@ def _label(text: str) -> None:
                 unsafe_allow_html=True)
 
 
-def _render_card_simple(card, heading: bool = True) -> None:
+def _render_card_simple(card, heading: bool = True,
+                        heading_text: str | None = None) -> None:
     """Simple copy-one-by-one node instructions (v2.3)."""
     if heading:
-        st.markdown(f"#### {card.heading}")
+        st.markdown(f"#### {heading_text or card.heading}")
     if card.skip:
         st.markdown('<div class="cm-done">Leave at default — '
                     'skip this node.</div>', unsafe_allow_html=True)
@@ -427,16 +559,23 @@ def main() -> None:
                        initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
     st.markdown(
-        '<div class="cm-topbar"><div class="cm-logo">ColorMatch</div>'
-        f'<div class="cm-ver">VERSION {APP_VERSION}</div></div>',
+        '<div class="cm-topbar"><div class="cm-brand">'
+        '<div class="cm-mark">CM</div><div>'
+        '<div class="cm-logo">ColorMatch</div>'
+        '<div class="cm-tagline">Match a reference look to your clip '
+        '— DaVinci Resolve node tree, done for you</div></div></div>'
+        '<div class="cm-topmeta">'
+        '<span class="cm-pill"><i></i>Local · Private</span>'
+        f'<span class="cm-ver">VERSION {APP_VERSION}</span>'
+        '</div></div>',
         unsafe_allow_html=True)
 
     last = _read_json(LAST_SELECTION_FILE, {})
     calibration = _read_json(CALIBRATION_FILE, {})
 
     # ---- source strip: uploads + camera, compact, one row ----
-    src_ref, src_clip, src_cam = st.columns([1.1, 1.3, 1.0])
-    with src_ref:
+    src_ref, src_clip, src_cam = st.columns([1.1, 1.3, 1.0], gap="medium")
+    with src_ref, st.container(border=True, key="cm_src_ref"):
         _label("1 · Reference image")
         ref_file = st.file_uploader(
             "Reference image", type=["jpg", "jpeg", "png", "tif", "tiff",
@@ -444,7 +583,7 @@ def main() -> None:
             label_visibility="collapsed",
             help="Film still / screenshot whose look you want.")
     clip_img_raw, clip_id = None, ""
-    with src_clip:
+    with src_clip, st.container(border=True, key="cm_src_clip"):
         _label("2 · Your clip — unedited")
         clip_kind = st.radio("Clip type", ["Still frame", "Video MP4/MOV"],
                              horizontal=True, label_visibility="collapsed")
@@ -478,7 +617,7 @@ def main() -> None:
                         data, round(float(when), 1), suffix)
                 except ValueError as exc:
                     st.error("That file could not be used. " + str(exc))
-    with src_cam:
+    with src_cam, st.container(border=True, key="cm_src_cam"):
         _label("3 · Camera")
         makes = ["Sony", "Apple", "Android", "Other"]
         make = st.selectbox(
@@ -524,7 +663,7 @@ def main() -> None:
         if clip_img_raw is None:
             missing.append("2 · Your unedited clip")
         st.markdown(
-            '<div class="cm-detail"><h4>Start here</h4>'
+            '<div class="cm-empty"><h4>Start here</h4>'
             '<div class="cm-done">Still needed: '
             + " and ".join(missing) + '.</div>'
             '<div class="cm-muted">Then check 3 · Camera matches how '
@@ -646,6 +785,12 @@ def main() -> None:
             "Separate skin", True, key="cm_separate_skin",
             help="Protect skin; match skin separately from surroundings.")
         with st.expander("Advanced / Tools"):
+            st.toggle(
+                "Show all nodes", False, key="cm_show_all_nodes",
+                help="Adaptive node count is on by default: only "
+                     "nodes this clip needs are listed/exported. "
+                     "Turn this on to see all 10 and force-enable "
+                     "a neutral node by hand.")
             st.slider("Skin protection %", 0, 95,
                       key="cm_skin_protection",
                       help="How much saturation/color shifts are held back "
@@ -718,13 +863,28 @@ def main() -> None:
                     clip_working=render_working)
             return renders[rkey]
 
-        _label("Nodes — click for settings, switch to bypass")
-        node_enabled = {}
+        # Adaptive node count (v2.8): CST In/Out always; grade
+        # nodes only if meaningful + toggle on. Omitted nodes live
+        # in Advanced > Show all nodes.
+        show_all_nodes = bool(
+            st.session_state.get("cm_show_all_nodes", False))
+        pre_enabled = {k: bool(st.session_state.get(f"node_{k}", True))
+                       for k in node_keys}
+        displayed_keys = meaningful_node_keys(
+            scaled, pre_enabled, include_all=show_all_nodes)
+        if selected not in displayed_keys:
+            selected = (displayed_keys[1] if len(displayed_keys) > 2
+                        else displayed_keys[0])
+            st.session_state["cm_selected_node"] = selected
+        _label(f"Nodes — {len(displayed_keys)} nodes for this clip"
+               + ("" if show_all_nodes else
+                  " · neutral steps omitted"))
+        node_enabled = dict(pre_enabled)
         with st.container(key="cm_nodes"):
-            for key in node_keys:
+            for pos, key in enumerate(displayed_keys):
                 label = node_labels[key]
-                num = label.split("—")[0].strip().replace("Node ", "")
-                name = label.split("—", 1)[1].strip()
+                num = f"{pos + 1:02d}"
+                name = node_display_name(key)
                 row_btn, row_sw = st.columns([5, 1])
                 row_btn.button(
                     f"{num}  {name:<22} {values[key]}",
@@ -741,6 +901,9 @@ def main() -> None:
                     label_visibility="collapsed",
                     help=f"{label} on/off (bypass)")
 
+        export_keys = [k for k in displayed_keys
+                       if k in ("cst_in", "cst_out")
+                       or node_enabled.get(k, True)]
         st.session_state["cm_current_snapshot"] = {
             "edits": {k: st.session_state[k] for k in ALL_EDIT_KEYS},
             "global_strength": int(global_strength * 100),
@@ -773,16 +936,16 @@ def main() -> None:
                       if not node_enabled[k]]
 
         nav1, nav2 = st.columns(2)
-        sel_idx = node_keys.index(selected)
+        sel_idx = displayed_keys.index(selected)
         nav1.button("← Previous node", key="prev_node",
                     disabled=sel_idx == 0, use_container_width=True,
                     on_click=_select_node,
-                    args=(node_keys[max(0, sel_idx - 1)],))
+                    args=(displayed_keys[max(0, sel_idx - 1)],))
         nav2.button("Next node →", key="next_node",
-                    disabled=sel_idx == len(node_keys) - 1,
+                    disabled=sel_idx == len(displayed_keys) - 1,
                     use_container_width=True, on_click=_select_node,
-                    args=(node_keys[min(len(node_keys) - 1,
-                                         sel_idx + 1)],))
+                    args=(displayed_keys[min(len(displayed_keys) - 1,
+                                              sel_idx + 1)],))
         # Selected node detail, directly under the node list.
         mask_advice = residual_grid_advice(analysis_image(ref_prev),
                                            analysis_image(predicted))
@@ -790,11 +953,14 @@ def main() -> None:
                               make, model, mask_advice=mask_advice,
                               calibration=calibration,
                               tone_mapping_in=tone_mapping_in,
-                              tone_mapping_out=tone_mapping_out)
+                              tone_mapping_out=tone_mapping_out,
+                              node_enabled=node_enabled)
+        recipe.active_keys = list(export_keys)
         st.session_state["cm_recipe"] = recipe
         card = recipe.cards[node_keys.index(selected)]
+        card_heading = card.heading_for(sel_idx + 1)
         st.markdown(
-            f'<div class="cm-detail"><h4>{card.heading}</h4></div>',
+            f'<div class="cm-detail"><h4>{card_heading}</h4></div>',
             unsafe_allow_html=True)
         _node_sliders(selected)
         _render_card_simple(card, heading=False)
@@ -834,7 +1000,7 @@ def main() -> None:
     # ---- left: viewer ----
     with viewer_col:
         if not is_final:
-            final_caption = "Not final — Node 10 CST Out is off"
+            final_caption = "Not final — CST Out is off"
         elif off_labels:
             final_caption = "Checking with " + ", ".join(off_labels) + " off"
         else:
@@ -908,47 +1074,72 @@ def main() -> None:
                     'R/Y/G/C/B/M boxes are color targets, dashed line is skin '
                     'tones.</div>', unsafe_allow_html=True)
 
-    # ---- Send to DaVinci: PowerGrade first, then manual paths ----
-    _label("Send to DaVinci")
-    st.markdown("#### Automatic node tree — PowerGrade (recommended)")
+    # ---- Send to DaVinci: three clean option cards (v2.8) ----
+    n_nodes = len(export_keys)
     st.markdown(
-        '<div class="cm-muted">Download the ZIP, unzip it, and keep '
-        'the .drx + .dpx pair inside its folder. In Resolve: Color '
-        'page &gt; Gallery &gt; PowerGrade album &gt; right-click '
-        '&gt; Import &gt; select the .dpx (Options &gt; DPX if '
-        'grayed out) &gt; right-click the still &gt; Apply Grade. '
-        'Node 01–10 are created on your clip. Node 07 is empty and '
-        'Node 09 is bypassed for manual finishing.</div>',
+        '<div class="cm-send-head"><h3>Send to DaVinci</h3></div>'
+        f'<p class="cm-send-sub">{n_nodes} nodes for this clip — '
+        'neutral steps are left out. Pick one way in:</p>',
         unsafe_allow_html=True)
     drx_key = json.dumps(
         {"params": scaled.to_dict(), "enabled": node_enabled,
+         "export_keys": export_keys,
          "profile": profile_key, "calibration": calibration},
         sort_keys=True, default=str)
-    if st.button("Prepare PowerGrade ZIP", key="prepare_powergrade",
-                 help="Builds the .drx + .dpx pair for the current "
-                      "grade, node toggles and camera profile."):
-        try:
-            st.session_state["cm_powergrade"] = (
-                drx_key,
-                build_powergrade_zip(scaled, profile, predicted,
-                                     node_enabled, calibration))
-        except Exception:
-            st.error("PowerGrade could not be built. The LUT and "
-                     "editable node paths below still work.")
-    powergrade = st.session_state.get("cm_powergrade")
-    if powergrade and powergrade[0] == drx_key:
-        st.download_button(
-            "Download PowerGrade ZIP (automatic Node 01–10)",
-            powergrade[1], file_name="colormatch-grade.zip",
-            mime="application/zip", key="dl_powergrade",
-            type="primary")
-    elif powergrade:
-        st.markdown('<div class="cm-muted">Grade changed — prepare '
-                    'the PowerGrade again.</div>',
-                    unsafe_allow_html=True)
-    send_a, send_b = st.columns(2, gap="large")
-    with send_a:
-        st.markdown("#### A · Fast LUT path (3 nodes)")
+    card_power, card_lut, card_nodes = st.columns(
+        [1.15, 1.0, 1.0], gap="medium")
+
+    with card_power, st.container(border=True, key="cm_send_power"):
+        st.markdown(
+            '<span class="cm-card-badge">Recommended · Automatic</span>'
+            '<p class="cm-card-title">PowerGrade node tree</p>'
+            f'<p class="cm-card-desc">Resolve builds the '
+            f'{n_nodes}-node tree for you. Nothing to type.</p>'
+            '<ol class="cm-mini-steps">'
+            '<li>Download the ZIP and unzip it — keep the '
+            '.drx + .dpx pair inside its folder.</li>'
+            '<li>Resolve: Color page &gt; Gallery &gt; PowerGrade '
+            'album &gt; right-click &gt; Import &gt; select the '
+            '.dpx (Options &gt; DPX if grayed out).</li>'
+            '<li>Right-click the still &gt; Apply Grade.</li></ol>',
+            unsafe_allow_html=True)
+        if st.button("Prepare PowerGrade ZIP", key="prepare_powergrade",
+                     type="primary", use_container_width=True,
+                     help="Builds the .drx + .dpx pair for the "
+                          "current grade, node toggles and "
+                          "camera profile."):
+            try:
+                st.session_state["cm_powergrade"] = (
+                    drx_key,
+                    build_powergrade_zip(
+                        scaled, profile, predicted, node_enabled,
+                        calibration, include_keys=export_keys))
+            except Exception:
+                st.error("PowerGrade could not be built. The LUT "
+                         "and editable node paths still work.")
+        powergrade = st.session_state.get("cm_powergrade")
+        if powergrade and powergrade[0] == drx_key:
+            st.download_button(
+                f"Download PowerGrade ZIP ({n_nodes} nodes)",
+                powergrade[1], file_name="colormatch-grade.zip",
+                mime="application/zip", key="dl_powergrade",
+                type="primary", use_container_width=True)
+        elif powergrade:
+            st.markdown('<div class="cm-muted">Grade changed — '
+                        'prepare the PowerGrade again.</div>',
+                        unsafe_allow_html=True)
+
+    with card_lut, st.container(border=True, key="cm_send_lut"):
+        st.markdown(
+            '<span class="cm-card-badge ghost">Fast · 3 nodes</span>'
+            '<p class="cm-card-title">Fast LUT path (3 nodes)</p>'
+            '<p class="cm-card-desc">One LUT node between CST In '
+            'and CST Out. Quick, less editable.</p>'
+            '<ol class="cm-mini-steps">'
+            '<li>CST In node (camera profile &gt; DWG).</li>'
+            '<li>LUT node — apply the .cube file.</li>'
+            '<li>CST Out node (DWG &gt; Rec.709).</li></ol>',
+            unsafe_allow_html=True)
         lut_steps = [
             "Node 01 — Color Space Transform: " + "; ".join(
                 f"{k} {v}" for k, v in recipe.cards[0].steps),
@@ -959,11 +1150,13 @@ def main() -> None:
             "Compare with the final still in the package; trim "
             "Exposure/Temperature on a node before the LUT if needed.",
         ]
-        for i, step in enumerate(lut_steps):
-            st.checkbox(f"{i + 1}. {step}", key=f"lut_step_{i}")
+        with st.expander("LUT checklist"):
+            for i, step in enumerate(lut_steps):
+                st.checkbox(f"{i + 1}. {step}", key=f"lut_step_{i}")
         if st.button("Prepare LUT + package", key="prepare_package",
-                     help="Builds the .cube LUT and ZIP once for the "
-                          "current grade."):
+                     use_container_width=True,
+                     help="Builds the .cube LUT and ZIP once for "
+                          "the current grade."):
             try:
                 lut_text = generate_cube_lut(
                     scaled, intensity=1.0, separate_skin=separate_skin,
@@ -971,7 +1164,7 @@ def main() -> None:
                     tone_mapping_out=tone_mapping_out)
                 powergrade_zip = build_powergrade_zip(
                     scaled, profile, predicted, node_enabled,
-                    calibration)
+                    calibration, include_keys=export_keys)
                 buf = _io_module.BytesIO()
                 with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
                     with zipfile.ZipFile(
@@ -988,54 +1181,62 @@ def main() -> None:
                     z.writestr("README.txt",
                                "Automatic: colormatch-grade/ "
                                "PowerGrade — see its README.txt.\n"
-                               "A Fast LUT: CST In node, LUT node, "
-                               "CST Out node.\nB Editable: build "
-                               "Node 01-10 from recipe.md.\n")
+                               "Fast LUT: CST In node, LUT node, "
+                               "CST Out node.\nEditable: build the "
+                               f"{n_nodes} nodes from recipe.md.\n")
                 st.session_state["cm_package"] = (
-                    json.dumps(scaled.to_dict(), sort_keys=True,
-                               default=str), lut_text, buf.getvalue())
+                    drx_key, lut_text, buf.getvalue())
             except Exception:
                 st.error("Package could not be built. The recipe "
                          "values still work in Resolve.")
         package = st.session_state.get("cm_package")
-        current_key = json.dumps(scaled.to_dict(), sort_keys=True,
-                                 default=str)
-        if package and package[0] == current_key:
+        if package and package[0] == drx_key:
             st.download_button("Download .cube LUT", package[1],
                                file_name="colormatch.cube",
-                               mime="text/plain", key="dl_lut_fast")
+                               mime="text/plain", key="dl_lut_fast",
+                               use_container_width=True)
             st.download_button(
-                "Download package ZIP (PowerGrade + LUT + recipe + stills)",
+                "Download package ZIP",
                 package[2], file_name="colormatch_package.zip",
-                mime="application/zip", key="dl_package")
+                mime="application/zip", key="dl_package",
+                use_container_width=True,
+                help="PowerGrade + LUT + recipe + stills.")
         elif package:
             st.markdown('<div class="cm-muted">Grade changed — '
                         'prepare the package again.</div>',
                         unsafe_allow_html=True)
-    with send_b:
-        st.markdown("#### B · Editable nodes path (Node 01–10)")
+
+    with card_nodes, st.container(border=True, key="cm_send_nodes"):
+        st.markdown(
+            '<span class="cm-card-badge ghost">Manual · Editable</span>'
+            '<p class="cm-card-title">Editable nodes path</p>'
+            f'<p class="cm-card-desc">Build the {n_nodes} nodes '
+            'yourself, one at a time. Full control.</p>',
+            unsafe_allow_html=True)
         done = [bool(st.session_state.get(f"done_{k}", False))
-                for k in node_keys]
+                for k in export_keys]
         st.progress(sum(done) / len(done),
                     text=f"{sum(done)} of {len(done)} nodes done")
-        st.markdown(f"**Now: {card.heading}**")
-        _render_card_simple(card, heading=False)
-        copy_text = "\n".join(
-            [card.heading, f"In Resolve: {card.resolve_location}"]
-            + [f"{k}: {v}" for k, v in card.steps])
-        st.code(copy_text, language=None)
-        st.checkbox(f"Done — {card.heading} copied in Resolve",
-                    key=f"done_{selected}")
-        nb1, nb2 = st.columns(2)
-        nb1.button("← Previous", key="send_prev_node",
-                   disabled=sel_idx == 0, use_container_width=True,
-                   on_click=_select_node,
-                   args=(node_keys[max(0, sel_idx - 1)],))
-        nb2.button("Next node →", key="send_next_node",
-                   disabled=sel_idx == len(node_keys) - 1,
-                   use_container_width=True, on_click=_select_node,
-                   args=(node_keys[min(len(node_keys) - 1,
-                                        sel_idx + 1)],))
+        st.markdown(f"**Now: {card_heading}**")
+        with st.expander("Node checklist — values to copy",
+                         expanded=True):
+            _render_card_simple(card, heading=False)
+            copy_text = "\n".join(
+                [card_heading, f"In Resolve: {card.resolve_location}"]
+                + [f"{k}: {v}" for k, v in card.steps])
+            st.code(copy_text, language=None)
+            st.checkbox(f"Done — {card_heading} copied in Resolve",
+                        key=f"done_{selected}")
+            nb1, nb2 = st.columns(2)
+            nb1.button("← Previous", key="send_prev_node",
+                       disabled=sel_idx == 0, use_container_width=True,
+                       on_click=_select_node,
+                       args=(displayed_keys[max(0, sel_idx - 1)],))
+            nb2.button("Next node →", key="send_next_node",
+                       disabled=sel_idx == len(displayed_keys) - 1,
+                       use_container_width=True, on_click=_select_node,
+                       args=(displayed_keys[min(
+                           len(displayed_keys) - 1, sel_idx + 1)],))
 
     # ---- bottom: secondary, collapsed ----
     _label("Advanced / Tools")
@@ -1056,9 +1257,9 @@ def main() -> None:
                 st.markdown(f'<div class="cm-muted">Do this: '
                             f'{diag.action}</div>',
                             unsafe_allow_html=True)
-    with st.expander("Full recipe — all 10 nodes"):
-        for c in recipe.cards:
-            _render_card_simple(c)
+    with st.expander(f"Full recipe — {n_nodes} nodes for this clip"):
+        for number, c in enumerate(recipe.active_cards, 1):
+            _render_card_simple(c, heading_text=c.heading_for(number))
             st.markdown(
                 "<details><summary>Why these numbers?</summary>"
                 + _why_html(c) + "</details>",
@@ -1180,21 +1381,22 @@ def _how_to_apply() -> None:
 ZIP > Download. Unzip, keep the .drx + .dpx pair inside its folder.
 Resolve Color page > Gallery > PowerGrade album > right-click >
 Import > select the .dpx (Options > DPX if grayed out) >
-right-click the still > Apply Grade. Node 01-10 appear on your clip.
+right-click the still > Apply Grade. Only the nodes your clip
+needs appear — not always 10 — numbered in order, CST In first
+and CST Out last.
 
 **Manual alternative:**
-1. Color page. Create serial nodes in order, label them:
-   `01 CST In` → `02 Exposure` → `03 White Balance` → `04 Contrast` →
-   `05 Highlights / Shadows` → `06 Saturation` → `07 Color Shifts` →
-   `08 Split Toning` → `09 Finishing` → `10 CST Out`.
-2. Nodes 01 and 10: **Color Space Transform** effect, values from the
-   node detail panel.
-3. Grading nodes: type the values shown for each node.
+1. Color page. Create serial nodes in the order shown in the node
+   list (adaptive: neutral steps are omitted; Advanced > Show all
+   nodes brings back the full 10 if you want them).
+2. First and last nodes: **Color Space Transform** effect, values
+   from the node detail panel.
+3. Grading nodes between them: type the values shown for each node.
 4. Masks/power windows by hand where advised; finish skin by eye.
 5. Export a graded still and use Re-check at the bottom of this page.
 
-The PowerGrade is a strong starting point; Node 07 hue shifts and
-Node 09 finishing are manual, and the final 10–15% is yours.
+The PowerGrade is a strong starting point; hue shifts and
+finishing are manual if present, and the final 10–15% is yours.
 """)
 
 

@@ -9,7 +9,7 @@ APP = (Path(__file__).resolve().parents[1] / "app.py").read_text(
 
 def test_no_tabs_single_page():
     assert "st.tabs" not in APP
-    assert 'APP_VERSION = "2.7"' in APP
+    assert 'APP_VERSION = "2.8"' in APP
 
 
 def test_node_row_has_toggle_and_hover():

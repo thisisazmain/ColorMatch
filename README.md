@@ -11,8 +11,14 @@ loop for after you grade.
 
 It works with the **free** version of DaVinci Resolve. Since v2.7 it can
 also generate a **PowerGrade** (.drx + .dpx pair): import it in the
-Gallery PowerGrade album, Apply Grade, and Node 01–10 are created on
-your clip automatically — no typing values one by one. The manual
+Gallery PowerGrade album, Apply Grade, and the node tree is created on
+your clip automatically — no typing values one by one. Since v2.8 the
+node count is **adaptive**: only the nodes your clip actually needs
+(CST In/Out always, plus grade steps with a meaningful effect) appear
+in the app, the recipe and the PowerGrade, renumbered in order — a
+simple clip might need 4 nodes, a complex one 9. Neutral steps are
+left out; **Advanced / Tools > Show all nodes** brings back the full
+10 if you want to force-enable one by hand. The manual
 recipe and LUT paths are still there if you prefer them. Think of it as a fast,
 explainable starting point that does most of the match, leaving you the
 final 10–15% (masks and finishing) by eye. Node 09 finishing includes Noise reduction (default 35) and Sharpen (default 25) sliders for dark LOG grain; they are preview-only spatial ops, excluded from the color-only LUT, with Resolve equivalents in the Node 09 recipe card.
@@ -100,38 +106,42 @@ send it back with a note about what you clicked.
    image check exposure (False color), crushed/clipped detail
    (Clipping), and skin-protection coverage (Skin qualifier, with a
    Skin protection % slider in the Grade panel).
-4. **Send to DaVinci** (section under the viewer):
-   **Automatic node tree — PowerGrade (recommended)**: Prepare
+4. **Send to DaVinci** (three option cards under the viewer; the
+   heading shows how many nodes this clip needs):
+   **PowerGrade node tree (recommended, automatic)**: Prepare
    PowerGrade ZIP, download, unzip, and keep the .drx + .dpx pair
    inside its `colormatch-grade` folder (importing loose files can
    fail). In Resolve: Color page > Gallery > PowerGrade album >
    right-click > Import > select the `.dpx` (Options > DPX if grayed
-   out) > right-click the still > Apply Grade. Node 01–10 appear on
-   your clip with the current grade, node toggles and camera profile.
-   Node 07 hue shifts are intentionally empty and Node 09 finishing
-   is bypassed for manual work. Also **A · Fast LUT path** — CST In
-   node, LUT node, CST Out node, with a checklist and one-click
-   package ZIP (PowerGrade + LUT + recipe + stills); or
-   **B · Editable nodes path** — Node 01-10 one at a time with simple
-   values, copy block, done checkbox and progress. Undo/Redo are
+   out) > right-click the still > Apply Grade. Only the needed
+   nodes appear on your clip, renumbered, with the current grade,
+   node toggles and camera profile. Color Shifts (if present) is
+   empty and Finishing (if present) is bypassed for manual work.
+   Also **Fast LUT path (3 nodes)** — CST In node, LUT node, CST Out
+   node, with a checklist and one-click package ZIP (PowerGrade +
+   LUT + recipe + stills); or **Editable nodes path** — the same
+   adaptive nodes one at a time with simple values, copy block,
+   done checkbox and progress. Undo/Redo are
    in the Grade panel; a match-confidence note warns when the
    reference and clip are very different scenes. There is no
    autosave — Versions A/B/C and exports are how you keep a look.
-5. **Apply the recipe in Resolve.** Create serial nodes in this order and
-   label them: `01 CST In` → `02 Exposure` → `03 White Balance` →
-   `04 Contrast` → `05 Highlights / Shadows` → `06 Saturation` →
-   `07 Color Shifts` → `08 Split Toning` → `10 CST Out`.
-   - `01 CST In`: Color Space Transform, Input = your camera gamut/gamma
+5. **Apply the recipe in Resolve.** Create serial nodes in the order
+   shown in the app for this clip (adaptive — e.g. `01 CST In` →
+   `02 Exposure` → `03 Saturation` → `04 CST Out`); label each node
+   as shown. The full possible tree is CST In, Exposure, White
+   Balance, Contrast, Highlights/Shadows, Saturation, Color Shifts,
+   Split Toning, Finishing, CST Out.
+   - `CST In` (first node): Color Space Transform, Input = your camera gamut/gamma
      (the card shows the exact values), Output = DaVinci Wide Gamut /
      DaVinci Intermediate, Tone Mapping Method = DaVinci (the app
      default, calibrated to match this Resolve chain; keep the
      app's "CST In tone mapping" selector matched).
    - Grading nodes: type in the values from each card.
-   - `10 CST Out`: Color Space Transform, Input = DaVinci Wide Gamut /
+   - `CST Out` (last node): Color Space Transform, Input = DaVinci Wide Gamut /
      DaVinci Intermediate, Output = Rec.709 / Gamma 2.4, Tone Mapping
      Method = DaVinci (app default; keep the app's "CST Out tone
      mapping" selector matched to whatever you set here).
-   - Optional `09 Finishing` (grain/glow/vignette) as a **parallel** node.
+   - Optional `Finishing` (grain/glow/vignette) as a **parallel** node.
    - Add your own masks/power windows where the mask advice suggests.
 5. **Re-check.** Export one graded still from Resolve, upload it in the
    Re-check section, and follow the remaining-difference advice.
@@ -142,8 +152,8 @@ send it back with a note about what you clicked.
 ### Using the LUT instead of the recipe
 
 The exported `.cube` LUT works in the DaVinci Wide Gamut / Intermediate
-working space, so in Resolve apply it in a node **between** `01 CST In`
-and `10 CST Out` (keep the two CST nodes). To make
+working space, so in Resolve apply it in a node **between** CST In
+and CST Out (keep the two CST nodes). To make
 Resolve see the LUT file: in Resolve, open **Settings (gear icon) → Color
 Management → Open LUT Folder** (or right-click the LUTs panel → Open File
 Location), copy `colormatch.cube` into that folder, then right-click the
@@ -155,16 +165,17 @@ real work because each step stays editable; the LUT is a fast shortcut.
 
 ## Honest limitations
 
-- **PowerGrade limits.** The generated PowerGrade carries Node 01–10
-  with exposure, temperature/tint, contrast/pivot/curve,
+- **PowerGrade limits.** The generated PowerGrade carries only the
+  adaptive nodes for the clip (CST In/Out plus meaningful grade
+  steps), with exposure, temperature/tint, contrast/pivot/curve,
   shadows/highlights, black/white lift/gain, saturation and split
-  toning. Node 07 per-hue shifts are left empty (malformed hue curves
-  can crash Resolve), Node 09 NR/grain/glow/halation/vignette is
-  bypassed for manual finishing, and skin-protection/separate-skin
-  tint are not separate qualifier nodes. CST Tone Mapping is left at
+  toning. Per-hue shifts are left empty (malformed hue curves can
+  crash Resolve), Finishing NR/grain/glow/halation/vignette is
+  bypassed for manual work, and skin-protection/separate-skin tint
+  are not separate qualifier nodes. CST Tone Mapping is left at
   Resolve's default (DaVinci); set it manually if you use None.
-  S-Gamut3.Cine was verified in free Resolve 21.2.1; check Node 01
-  after import for other profiles. Masks are still yours to draw.
+  S-Gamut3.Cine was verified in free Resolve 21.2.1; check the CST In
+  node after import for other profiles. Masks are still yours.
 - **It is not an exact match.** A single reference image of a different
   scene, usually compressed 8-bit, cannot determine a perfect grade. It
   measures the look (brightness, contrast, cast, saturation, per-hue color,

@@ -34,13 +34,14 @@ from PIL import Image
 
 from . import config
 from .color import Profile
+from .nodes import meaningful_node_keys, node_display_name
 from .pipeline import Params
 
 POWERGRADE_README = """ColorMatch PowerGrade — automatic node tree for DaVinci Resolve
 ================================================================
 
 Files in this folder (keep them together, in this folder):
-  colormatch-grade.drx   the grade (Node 01-10)
+  colormatch-grade.drx   the grade (only the nodes this clip needs)
   colormatch-grade.dpx   matching still thumbnail Resolve needs
 
 IMPORTANT: keep the pair inside this folder. Importing loose files
@@ -59,16 +60,17 @@ Steps:
    Options button at the bottom of the import window and choose
    the DPX file type, then select the .dpx.
 7. The ColorMatch still appears. Right-click it > Apply Grade.
-8. Node 01-10 are created on your clip. Check Node 01 (CST In)
-   shows your camera profile and Node 10 (CST Out) shows
-   Rec.709 / Gamma 2.4, then trim by eye.
+8. The nodes are created on your clip — only the ones this clip
+   needs (not always 10), numbered in order. Check the first node
+   (CST In) shows your camera profile and the last node (CST Out)
+   shows Rec.709 / Gamma 2.4, then trim by eye.
 
 Notes:
-- Node 07 Color Shifts is intentionally empty and Node 09
-  Finishing is bypassed: add hue shifts / NR / grain by hand
-  using the recipe values if you want them.
+- Neutral/empty grade nodes are left out entirely. If Color
+  Shifts or Finishing appear, they are empty/bypassed placeholders:
+  add hue shifts / NR / grain by hand using the recipe values.
 - Tone Mapping is left at Resolve's CST default (DaVinci).
-  If you use Tone Mapping = None, set it on Node 01 and 10.
+  If you use Tone Mapping = None, set it on the CST In/Out nodes.
 - Skin protection / separate skin tint from the preview are not
   separate nodes in the PowerGrade; use a qualifier node by hand
   if skin needs holding back.
@@ -457,7 +459,8 @@ def _set_cst(node: list, clip_uuid: str, node_index: int,
 
 def _build_body(params: Params, profile: Profile, clip_uuid: str,
                 node_enabled: dict | None,
-                calibration: dict | None) -> bytes:
+                calibration: dict | None,
+                include_keys: list | None = None) -> bytes:
     tree = _parse(_BODY_TEMPLATE)
     graph = _first(tree, 1)[2]
     nodes = _children(graph, 7)
@@ -511,6 +514,61 @@ def _build_body(params: Params, profile: Profile, clip_uuid: str,
     _set_cst(nodes[0][2], clip_uuid, 2,
              {"inputColorSpace": color_space, "inputGamma": gamma})
     _set_cst(nodes[9][2], clip_uuid, 11)
+
+    # Adaptive node count (v2.8): keep CST In/Out always; keep a
+    # grade node only if meaningful + toggle on (or explicitly
+    # included via include_keys, the "show all nodes" override).
+    # Removed nodes' connections are rewired serially and the rest
+    # renumber sequentially with clear labels.
+    if include_keys is None:
+        keep = meaningful_node_keys(params, enabled)
+    else:
+        keep = [k for k in _NODE_KEYS if k in set(include_keys)]
+        for cst in ("cst_in", "cst_out"):
+            if cst not in keep:
+                keep.insert(0 if cst == "cst_in" else len(keep), cst)
+    keep_idx = [_NODE_KEYS.index(k) for k in keep]
+    kept_nodes = []
+    for pos, idx in enumerate(keep_idx):
+        node = nodes[idx]
+        key = _NODE_KEYS[idx]
+        if key in ("cst_in", "cst_out"):
+            _first(node[2], 7)[2] = 1  # CST always on in export
+        short = {"highlights_shadows": "Highlights Shadows",
+                 "split_toning": "Split Toning",
+                 "finishing": "Finishing"}.get(
+                     key, node_display_name(key))
+        label = f"{pos + 1:02d} {short}"
+        if key == "finishing":
+            label += " manual"
+        _first(node[2], 6)[2] = label.encode()
+        x = _first(node[2], 4)
+        if x is not None:
+            x[2] = 190 + pos * 270
+        kept_nodes.append(node)
+    kept_ids = [_first(n[2], 1)[2] for n in kept_nodes]
+    connections = [
+        [8, 2, [[1, 0, kept_ids[i]], [3, 0, kept_ids[i + 1]],
+                [5, 0, 64], [6, 0, 64], [7, 0, kept_ids[i + 1]]]]
+        for i in range(len(kept_ids) - 1)]
+    # Input/output terminal refs point at first/last kept node.
+    for field_no, node_id in ((9, kept_ids[0]), (10, kept_ids[-1])):
+        terminal = _first(graph, field_no)
+        if terminal is not None and isinstance(terminal[2], list):
+            inner = _first(terminal[2], 3)
+            if inner is not None and isinstance(inner[2], list):
+                ref = _first(inner[2], 4)
+                if ref is not None:
+                    ref[2] = node_id
+    graph[:] = [f for f in graph if f[0] not in (7, 8)]
+    # Re-insert nodes+connections after the header fields (1,2,3).
+    insert_at = 3
+    for node in kept_nodes:
+        graph.insert(insert_at, node)
+        insert_at += 1
+    for conn in connections:
+        graph.insert(insert_at, conn)
+        insert_at += 1
     return _encode(tree)
 
 
@@ -583,13 +641,14 @@ def build_powergrade(params: Params, profile: Profile,
                      final_image: np.ndarray,
                      node_enabled: dict | None = None,
                      calibration: dict | None = None,
-                     label: str = "ColorMatch Grade") -> tuple[bytes, bytes]:
+                     label: str = "ColorMatch Grade",
+                     include_keys: list | None = None) -> tuple[bytes, bytes]:
     """Return (drx_bytes, dpx_bytes) for the current grade."""
     still_uuid = str(uuid.uuid4())
     clip_uuid = str(uuid.uuid4())
     track_uuid = str(uuid.uuid4())
     body = _build_body(params, profile, clip_uuid, node_enabled,
-                       calibration)
+                       calibration, include_keys)
     created = datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
     safe_label = re.sub(r"[<>&]", "", label)[:60] or "ColorMatch Grade"
     drx = f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -655,15 +714,24 @@ def build_powergrade(params: Params, profile: Profile,
 def build_powergrade_zip(params: Params, profile: Profile,
                          final_image: np.ndarray,
                          node_enabled: dict | None = None,
-                         calibration: dict | None = None) -> bytes:
+                         calibration: dict | None = None,
+                         include_keys: list | None = None) -> bytes:
     """ZIP with the pair inside its own folder, plus import README."""
     drx, dpx = build_powergrade(params, profile, final_image,
-                                node_enabled, calibration)
+                                node_enabled, calibration,
+                                include_keys=include_keys)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("colormatch-grade/colormatch-grade.drx", drx)
         z.writestr("colormatch-grade/colormatch-grade.dpx", dpx)
-        z.writestr("colormatch-grade/README.txt", POWERGRADE_README)
+        keys = (include_keys if include_keys is not None
+                else meaningful_node_keys(params, node_enabled))
+        listing = "\n".join(
+            f"  {i + 1:02d} {node_display_name(k)}"
+            for i, k in enumerate(keys))
+        z.writestr("colormatch-grade/README.txt",
+                   POWERGRADE_README
+                   + f"\nThis grade has {len(keys)} nodes:\n{listing}\n")
     return buf.getvalue()
 
 

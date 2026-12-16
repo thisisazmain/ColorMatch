@@ -82,7 +82,7 @@ def test_skin_protection_strength():
 
 
 def test_app_phase12_wiring():
-    assert 'APP_VERSION = "2.7"' in APP
+    assert 'APP_VERSION = "2.8"' in APP
     for token in ("cm_edit_exposure", "cm_edit_temperature",
                   "cm_edit_curve_0", "cm_edit_halation",
                   "save_version_", "load_version_", "reset_all",

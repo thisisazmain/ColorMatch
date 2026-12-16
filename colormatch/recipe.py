@@ -15,6 +15,7 @@ import numpy as np
 from . import config
 from .analysis import HUE_BIN_NAMES, Analysis
 from .color import Profile
+from .nodes import NODE_KEYS, meaningful_node_keys, node_display_name
 from .pipeline import Params
 
 
@@ -41,6 +42,11 @@ class Card:
         num, _, rest = self.node_label.partition(" ")
         return f"Node {num} — {rest}"
 
+    def heading_for(self, number: int) -> str:
+        """Sequential heading in an adaptive (subset) node tree."""
+        _, _, rest = self.node_label.partition(" ")
+        return f"Node {number:02d} — {rest}"
+
     def to_dict(self) -> dict:
         return asdict(self)
 
@@ -54,13 +60,24 @@ class Recipe:
     node_tree_plan: list[str] = field(default_factory=list)
     mask_advice: list[str] = field(default_factory=list)
     params: dict = field(default_factory=dict)
+    # Adaptive node count (v2.8): keys actually in this grade, in
+    # order. Exports/display show only these, renumbered.
+    active_keys: list = field(default_factory=list)
+
+    @property
+    def active_cards(self) -> list:
+        if not self.active_keys:
+            return list(self.cards)
+        by_key = dict(zip(NODE_KEYS, self.cards))
+        return [by_key[k] for k in self.active_keys if k in by_key]
 
     def to_dict(self) -> dict:
         return {
             "camera_make": self.camera_make,
             "camera_model": self.camera_model,
             "profile": self.profile_label,
-            "cards": [c.to_dict() for c in self.cards],
+            "cards": [c.to_dict() for c in self.active_cards],
+            "active_keys": self.active_keys,
             "node_tree_plan": self.node_tree_plan,
             "mask_advice": self.mask_advice,
             "params": self.params,
@@ -76,10 +93,12 @@ class Recipe:
             f"Input profile: **{self.profile_label}**  ",
             "Output: Rec.709 / Gamma 2.4. Create the nodes in this order "
             "in DaVinci Resolve and copy each value, one by one.",
+            f"This clip needs **{len(self.active_cards)} nodes** — "
+            "neutral steps are left out.",
             "",
         ]
-        for card in self.cards:
-            lines += [f"## {card.heading}", ""]
+        for number, card in enumerate(self.active_cards, 1):
+            lines += [f"## {card.heading_for(number)}", ""]
             if card.skip:
                 lines += ["Leave at default — skip this node.", ""]
             else:
@@ -129,6 +148,8 @@ def build_recipe(
     calibration: dict[str, float] | None = None,
     tone_mapping_in: str = "DaVinci",
     tone_mapping_out: str = "DaVinci",
+    node_enabled: dict | None = None,
+    include_all_nodes: bool = False,
 ) -> Recipe:
     cal = calibration or {}
 
@@ -613,21 +634,22 @@ def build_recipe(
         if c.skip:
             c.plain_line = "Nothing to change here."
 
+    active_keys = meaningful_node_keys(
+        params, node_enabled, include_all=include_all_nodes)
+    chain = " -> ".join(
+        f"{i + 1:02d} {node_display_name(k)}"
+        for i, k in enumerate(active_keys))
     node_tree = [
-        "Serial chain: 01 CST In -> 02 Exposure -> 03 White Balance -> "
-        "04 Contrast -> 05 Highlights/Shadows -> 06 Saturation -> "
-        "07 Color Shifts -> 08 Split Toning -> 10 CST Out.",
-        "Parallel node: 09 Finishing (noise reduction + sharpen + "
-        "grain/glow/vignette) branches from "
-        "after 08 Split Toning and mixes back before 10 CST Out.",
-        "Optional shortcut: the exported .cube LUT now lives in the "
+        f"Serial chain ({len(active_keys)} nodes for this clip): "
+        f"{chain}. Neutral steps are omitted — add them back only "
+        "if you want to tweak by hand.",
+        "Optional shortcut: the exported .cube LUT lives in the "
         "DWG/Intermediate working space — apply it in ONE node between "
-        "01 CST In and 10 CST Out instead of nodes 02-08 (less "
+        "CST In and CST Out instead of the grade nodes (less "
         "editable, same look). Do not apply it after CST Out.",
-        "Stage check: disable nodes 01-08 to see CST In+Out only; "
-        "compare with the app's stage-check preview before grading.",
-        "Label each node exactly as the card title so future-you can read "
-        "the tree. Disable nodes one at a time to check each step's effect.",
+        "Label each node exactly as the card title so future-you can "
+        "read the tree. Disable nodes one at a time to check each "
+        "step's effect.",
         "Masks/power windows are yours to add (ColorMatch cannot create "
         "them in free Resolve); see mask advice below.",
     ]
@@ -640,4 +662,5 @@ def build_recipe(
         node_tree_plan=node_tree,
         mask_advice=mask_advice or [],
         params=params.to_dict(),
+        active_keys=active_keys,
     )
