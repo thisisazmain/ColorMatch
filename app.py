@@ -1,4 +1,4 @@
-"""ColorMatch v2.8 — single-page color workspace.
+"""ColorMatch v2.9 — single-page color workspace.
 
 Left: viewer (final Rec.709 large, reference/converted strip, scopes).
 Right: grade controls and the serial node list 01-10; each node row
@@ -28,7 +28,8 @@ from colormatch.analysis import analyze
 from colormatch.color import (DEFAULT_PROFILE_KEY, PROFILES,
                               profile_to_working, working_to_rec709)
 from colormatch.diagnostics import grade_health, match_confidence
-from colormatch.drx import POWERGRADE_README, build_powergrade_zip
+from colormatch.drx import (POWERGRADE_README, build_powergrade_zip,
+                           build_selftest_zip)
 from colormatch.io import (analysis_image, downscale, downscale_float,
                            extract_video_frame, image_to_jpeg_bytes,
                            load_image_bytes, preview_image,
@@ -40,6 +41,7 @@ from colormatch.nodes import (NODE_DEFS, meaningful_node_keys,
 from colormatch.pipeline import (STEP_LABELS, STEP_ORDER,
                                  estimate_params_sequential, scale_params)
 from colormatch.recheck import recheck_advice
+from colormatch.reference import apply_crop, detect_border_crop, quality_note
 from colormatch.recipe import build_recipe
 from colormatch.scopes import (histogram_figure, vectorscope_figure,
                                waveform_figure)
@@ -49,8 +51,13 @@ STATE_DIR = Path.home() / ".colormatch"
 LAST_SELECTION_FILE = STATE_DIR / "last_selection.json"
 PRESETS_FILE = STATE_DIR / "presets.json"
 CALIBRATION_FILE = STATE_DIR / "calibration.json"
-APP_VERSION = "2.8"
+APP_VERSION = "2.9"
 CHANGELOG = [
+    ("2.9", "Safety fixes, same design: already-color-managed "
+            "toggle (no double CST), reference black-bar auto-crop, "
+            "Calibrated/Estimated profile badges, iPhone HDR warning, "
+            "PowerGrade Self-test + tested-Resolve warning, fully "
+            "offline (no web font)."),
     ("2.8", "Modern professional redesign + adaptive node count: "
             "only the nodes your clip needs (not always 10) in the "
             "list, recipe and PowerGrade, renumbered in order. "
@@ -75,12 +82,11 @@ CHANGELOG = [
 # refined type/spacing, rounded cards, polished controls, no chrome.
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 :root{--cm-bg:#0e1013;--cm-panel:#16191e;--cm-panel2:#1b1f26;--cm-line:#262c36;
 --cm-line2:#333b48;--cm-text:#eef1f6;--cm-body:#c3cad6;--cm-muted:#8b95a7;
 --cm-accent:#e8a33d;--cm-accent2:#f4bc63;--cm-accent-ink:#241806;
 --cm-radius:14px;--cm-shadow:0 10px 30px rgba(0,0,0,.35);}
-html,body,.stApp{font-family:'Inter',-apple-system,'Segoe UI',sans-serif !important;}
+html,body,.stApp{font-family:-apple-system,'Inter','Segoe UI',sans-serif !important;}
 .stApp{background:radial-gradient(1100px 520px at 18% -8%,#1d2129 0%,var(--cm-bg) 55%) fixed,var(--cm-bg);
  color:var(--cm-body);font-size:14px;-webkit-font-smoothing:antialiased;}
 /* Hide Streamlit chrome: Deploy button, menu, footer, decoration. */
@@ -232,6 +238,11 @@ div[data-testid="stExpander"] summary:hover{color:var(--cm-accent2);}
  border-color:rgba(232,163,61,.55) !important;
  background:linear-gradient(180deg,rgba(232,163,61,.07),rgba(232,163,61,0) 55%),var(--cm-panel);
  box-shadow:0 12px 34px rgba(0,0,0,.38);}
+.cm-chain{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;color:var(--cm-muted);margin:10px 0 2px;}
+.cm-chain b{color:var(--cm-text);background:#232a35;border:1px solid var(--cm-line);border-radius:6px;padding:3px 8px;font-weight:650;}
+.cm-badge{display:inline-block;font-size:10.5px;font-weight:750;letter-spacing:.08em;text-transform:uppercase;border-radius:999px;padding:3px 9px;margin:6px 0 2px;border:1px solid var(--cm-line2);color:var(--cm-muted);}
+.cm-badge.ok{color:#3DBE8B;border-color:rgba(61,190,139,.5);}
+.cm-badge.warn{color:var(--cm-accent2);border-color:rgba(232,163,61,.55);}
 @media (max-width:900px){.cm-tagline{display:none;}
  .block-container{padding:0.8rem 0.9rem 2rem;}}
 </style>
@@ -563,7 +574,7 @@ def main() -> None:
         '<div class="cm-mark">CM</div><div>'
         '<div class="cm-logo">ColorMatch</div>'
         '<div class="cm-tagline">Match a reference look to your clip '
-        '— DaVinci Resolve node tree, done for you</div></div></div>'
+        '— a strong starting grade for DaVinci Resolve</div></div></div>'
         '<div class="cm-topmeta">'
         '<span class="cm-pill"><i></i>Local · Private</span>'
         f'<span class="cm-ver">VERSION {APP_VERSION}</span>'
@@ -582,6 +593,10 @@ def main() -> None:
                                      "webp"], key="ref",
             label_visibility="collapsed",
             help="Film still / screenshot whose look you want.")
+        auto_crop = st.toggle(
+            "Auto-crop black bars / borders", True, key="cm_auto_crop",
+            help="Letterbox bars and screenshot borders skew the "
+                 "measurements; detected borders are cropped out.")
     clip_img_raw, clip_id = None, ""
     with src_clip, st.container(border=True, key="cm_src_clip"):
         _label("2 · Your clip — unedited")
@@ -639,6 +654,31 @@ def main() -> None:
             help="Profile the clip was shot in. S-Log3 on the ZV-E10 "
                  "is S-Gamut3.Cine.")
         profile = PROFILES[profile_key]
+        calib_status = config.PROFILE_CALIBRATION_STATUS.get(
+            profile_key, "Estimated")
+        st.markdown(
+            f'<span class="cm-badge '
+            f'{"ok" if calib_status == "Calibrated" else "warn"}">'
+            f'{calib_status}</span>', unsafe_allow_html=True)
+        if profile_key == "iphone_normal":
+            st.warning(
+                "iPhone often records HDR (HLG / Dolby Vision) by "
+                "default. This profile assumes normal Rec.709 — if "
+                "your clip is HDR, results will be off; turn HDR "
+                "off in iPhone camera settings or convert first.")
+        already_managed = st.toggle(
+            "Project already color managed / clip already has CST",
+            False, key="cm_already_managed",
+            help="Skips the CST In/Out nodes so the grade does not "
+                 "convert twice. Grade nodes only.")
+        chain = ("<b>Your CST</b> → <b>Grade nodes</b> → "
+                 "<b>Your output</b>" if already_managed else
+                 f"<b>{profile.resolve_input_gamma}</b> → "
+                 "<b>CST In</b> → <b>DaVinci Wide Gamut / "
+                 "Intermediate</b> → <b>Grade nodes</b> → "
+                 "<b>CST Out</b> → <b>Rec.709 Gamma 2.4</b>")
+        st.markdown(f'<div class="cm-chain">{chain}</div>',
+                    unsafe_allow_html=True)
         tm1, tm2 = st.columns(2)
         tone_mapping_in = tm1.selectbox("CST In tone mapping",
                                         ["DaVinci", "None"], index=0)
@@ -681,6 +721,18 @@ def main() -> None:
     except ValueError as exc:
         st.error("That file could not be used. " + str(exc))
         return
+    crop_box = detect_border_crop(ref_img) if auto_crop else (0, 0, 0, 0)
+    if any(crop_box):
+        st.markdown(
+            f'<div class="cm-muted">Reference auto-crop: removed '
+            f'borders top {crop_box[0]}px, bottom {crop_box[1]}px, '
+            f'left {crop_box[2]}px, right {crop_box[3]}px. '
+            'Turn Auto-crop off to use the full frame.</div>',
+            unsafe_allow_html=True)
+        ref_img = apply_crop(ref_img, crop_box)
+    qnote = quality_note(ref_img, len(ref_file.getvalue()))
+    if qnote:
+        st.warning("Reference quality: " + qnote + ".")
 
     # Grade controls that affect estimation live in the right panel;
     # separate_skin is read from session state so estimation can run
@@ -691,7 +743,7 @@ def main() -> None:
     # Key excludes toggles/strength/NR: those only re-render.
     cache_key = (_hash(ref_file.getvalue()), clip_id, profile_key,
                  tone_mapping_in, tone_mapping_out, str(exclude_rect),
-                 separate_skin)
+                 str(crop_box), already_managed, separate_skin)
     cache = st.session_state.setdefault("cm_cache", {})
     if cache.get("key") != cache_key:
         t0 = time.perf_counter()
@@ -871,7 +923,10 @@ def main() -> None:
         pre_enabled = {k: bool(st.session_state.get(f"node_{k}", True))
                        for k in node_keys}
         displayed_keys = meaningful_node_keys(
-            scaled, pre_enabled, include_all=show_all_nodes)
+            scaled, pre_enabled, include_all=show_all_nodes,
+            include_cst=not already_managed)
+        if not displayed_keys:
+            displayed_keys = ["exposure"]
         if selected not in displayed_keys:
             selected = (displayed_keys[1] if len(displayed_keys) > 2
                         else displayed_keys[0])
@@ -904,6 +959,11 @@ def main() -> None:
         export_keys = [k for k in displayed_keys
                        if k in ("cst_in", "cst_out")
                        or node_enabled.get(k, True)]
+        if already_managed:
+            export_keys = [k for k in export_keys
+                           if k not in ("cst_in", "cst_out")]
+            # Preview still renders the full chain so FINAL stays
+            # judgeable; only the export omits CST nodes.
         st.session_state["cm_current_snapshot"] = {
             "edits": {k: st.session_state[k] for k in ALL_EDIT_KEYS},
             "global_strength": int(global_strength * 100),
@@ -959,9 +1019,24 @@ def main() -> None:
         st.session_state["cm_recipe"] = recipe
         card = recipe.cards[node_keys.index(selected)]
         card_heading = card.heading_for(sel_idx + 1)
+        manual_tag = (' <span class="cm-badge warn">Partly manual'
+                      '</span>' if selected in ("color_shifts",
+                                               "finishing") else "")
         st.markdown(
-            f'<div class="cm-detail"><h4>{card_heading}</h4></div>',
-            unsafe_allow_html=True)
+            f'<div class="cm-detail"><h4>{card_heading}{manual_tag}'
+            '</h4></div>', unsafe_allow_html=True)
+        if selected == "color_shifts":
+            st.markdown('<div class="cm-muted">Checklist: apply the '
+                        'hue shifts by hand in Resolve '
+                        '(Hue vs Hue / Hue vs Sat curves); the '
+                        'PowerGrade leaves this node empty.</div>',
+                        unsafe_allow_html=True)
+        if selected == "finishing":
+            st.markdown('<div class="cm-muted">Checklist: NR / '
+                        'sharpen / grain / glow / halation are '
+                        'manual in free Resolve; this node is '
+                        'bypassed in the PowerGrade.</div>',
+                        unsafe_allow_html=True)
         _node_sliders(selected)
         _render_card_simple(card, heading=False)
         with st.expander("Why these numbers?"):
@@ -1081,6 +1156,31 @@ def main() -> None:
         f'<p class="cm-send-sub">{n_nodes} nodes for this clip — '
         'neutral steps are left out. Pick one way in:</p>',
         unsafe_allow_html=True)
+    resolve_version = st.text_input(
+        "Your DaVinci Resolve version",
+        value=last.get("resolve_version", "21.2.1"),
+        key="cm_resolve_version",
+        help="PowerGrade .drx was tested in free Resolve "
+             + ", ".join(config.RESOLVE_TESTED_VERSIONS) + ".")
+    _write_json(LAST_SELECTION_FILE,
+                {"make": make, "model": model, "profile": profile_key,
+                 "resolve_version": resolve_version})
+    if resolve_version.strip() not in config.RESOLVE_TESTED_VERSIONS:
+        st.warning(
+            f"PowerGrade .drx is untested in Resolve "
+            f"{resolve_version} (tested: "
+            f"{', '.join(config.RESOLVE_TESTED_VERSIONS)}). Run the "
+            "Self-test below first; LUT and checklist always work.")
+    st.markdown(
+        '<div class="cm-muted">Apply Grade replaces the clip\'s '
+        'existing nodes — append instead if your Resolve offers it. '
+        'CST nodes are '
+        + ("<b>skipped</b> (already color managed)."
+           if already_managed else "<b>included</b>.")
+        + ' Finishing, if present, is bypassed/manual in free '
+        'Resolve (no Studio effects are generated). To reuse on '
+        'other clips: select them, apply the same still, then '
+        'touch up exposure per shot.</div>', unsafe_allow_html=True)
     drx_key = json.dumps(
         {"params": scaled.to_dict(), "enabled": node_enabled,
          "export_keys": export_keys,
@@ -1342,6 +1442,51 @@ def main() -> None:
                     st.markdown(f"- {line}")
             except ValueError as exc:
                 st.error("That file could not be used. " + str(exc))
+    with st.expander("PowerGrade Self-test + diagnostics"):
+        _label("Self-test (run after a Resolve update)")
+        st.markdown(
+            '<div class="cm-muted">1) Download the self-test ZIP. '
+            '2) Unzip, keep the pair in its folder. 3) Resolve: '
+            'Gallery &gt; PowerGrade album &gt; Import the .dpx '
+            '&gt; Apply Grade. Three nodes should appear. If it '
+            'fails, use the LUT or checklist instead.</div>',
+            unsafe_allow_html=True)
+        if st.button("Prepare Self-test ZIP", key="prepare_selftest"):
+            st.session_state["cm_selftest"] = build_selftest_zip()
+        if st.session_state.get("cm_selftest"):
+            st.download_button(
+                "Download Self-test ZIP",
+                st.session_state["cm_selftest"],
+                file_name="colormatch-selftest.zip",
+                mime="application/zip", key="dl_selftest")
+        selftest_result = st.radio(
+            "Self-test result in your Resolve",
+            ["Not run", "Pass", "Fail"], horizontal=True,
+            key="cm_selftest_result")
+        if selftest_result != "Not run":
+            _write_json(STATE_DIR / "selftest.json",
+                        {"resolve_version": resolve_version,
+                         "result": selftest_result})
+            st.markdown(
+                f'<div class="cm-muted">Recorded: {selftest_result} '
+                f'on Resolve {resolve_version}.</div>',
+                unsafe_allow_html=True)
+        _label("Diagnostics (no images)")
+        diagnostics = {
+            "version": APP_VERSION, "profile": profile_key,
+            "calibration_status": calib_status,
+            "resolve_version": resolve_version,
+            "tested_resolve": list(config.RESOLVE_TESTED_VERSIONS),
+            "nodes_exported": export_keys,
+            "already_managed": already_managed,
+            "confidence": confidence.level,
+        }
+        st.code(json.dumps(diagnostics, indent=2), language="json")
+        st.download_button(
+            "Download diagnostics (.txt)",
+            json.dumps(diagnostics, indent=2),
+            file_name="colormatch-diagnostics.txt",
+            mime="text/plain", key="dl_diagnostics")
     _changelog()
     _how_to_apply()
 
@@ -1377,7 +1522,7 @@ def _changelog() -> None:
 def _how_to_apply() -> None:
     with st.expander("How to apply in DaVinci Resolve (free version)"):
         st.markdown("""
-**Automatic (recommended):** Send to DaVinci > Prepare PowerGrade
+**PowerGrade (recommended):** Send to DaVinci > Prepare PowerGrade
 ZIP > Download. Unzip, keep the .drx + .dpx pair inside its folder.
 Resolve Color page > Gallery > PowerGrade album > right-click >
 Import > select the .dpx (Options > DPX if grayed out) >
@@ -1396,7 +1541,7 @@ and CST Out last.
 5. Export a graded still and use Re-check at the bottom of this page.
 
 The PowerGrade is a strong starting point; hue shifts and
-finishing are manual if present, and the final 10–15% is yours.
+finishing are manual if present. This is a strong starting point; masks and final finishing are yours.
 """)
 
 

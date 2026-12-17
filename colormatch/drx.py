@@ -37,7 +37,13 @@ from .color import Profile
 from .nodes import meaningful_node_keys, node_display_name
 from .pipeline import Params
 
-POWERGRADE_README = """ColorMatch PowerGrade — automatic node tree for DaVinci Resolve
+POWERGRADE_README = """ColorMatch PowerGrade — node tree for DaVinci Resolve
+Tested in free DaVinci Resolve 21.2.1. After a Resolve update, run
+the ColorMatch Self-test; if import fails, use the LUT or checklist.
+Apply Grade replaces the clip's existing nodes (append instead if
+your Resolve offers it). To reuse on other clips: select them in
+the timeline, then apply this still; shots with different exposure
+may still need a touch-up.
 ================================================================
 
 Files in this folder (keep them together, in this folder):
@@ -720,6 +726,8 @@ def build_powergrade_zip(params: Params, profile: Profile,
     drx, dpx = build_powergrade(params, profile, final_image,
                                 node_enabled, calibration,
                                 include_keys=include_keys)
+    if not drx or not dpx:
+        raise ValueError("PowerGrade pair incomplete (.drx/.dpx)")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("colormatch-grade/colormatch-grade.drx", drx)
@@ -823,3 +831,15 @@ def parse_drx_summary(drx_bytes: bytes) -> dict:
         })
     summary["connections"] = len(_children(graph, 8))
     return summary
+
+
+def build_selftest_zip() -> bytes:
+    """Small known grade to verify .drx import after a Resolve update."""
+    from .color import PROFILES
+    from .pipeline import Params
+    img = np.zeros((1080, 1920, 3), dtype=np.float32)
+    img[:] = (0.35, 0.30, 0.25)
+    img[270:810, 480:1440] = (0.65, 0.50, 0.35)
+    return build_powergrade_zip(
+        Params(exposure_stops=0.25), PROFILES["sony_slog3_cine"], img,
+        include_keys=["cst_in", "exposure", "cst_out"])

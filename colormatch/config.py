@@ -374,3 +374,21 @@ CALIBRATION_KEYS = (
     "SATURATION_EXPONENT",
     "SPLIT_TONE_PER_LAB_UNIT",
 )
+
+# ---------------------------------------------------------------------------
+# v3 (Claude variant): Resolve compatibility + calibration honesty.
+# The .drx format is Resolve's own, undocumented; it was proven by
+# import + Apply Grade in free Resolve 21.2.1 only. After a Resolve
+# update, run the in-app Self-test before trusting PowerGrade export.
+RESOLVE_TESTED_VERSIONS = ("21.2.1",)
+# Per-profile calibration status shown in the UI. Only Sony
+# S-Log3/S-Gamut3.Cine was calibrated against the user's own Resolve
+# CST export; everything else is an estimate until calibrated.
+PROFILE_CALIBRATION_STATUS = {
+    "sony_slog3_cine": "Calibrated",
+    "sony_slog3": "Estimated",
+    "sony_slog2": "Estimated",
+    "iphone_normal": "Estimated",
+    "android_rec709": "Estimated",
+    "already_rec709": "Estimated",
+}

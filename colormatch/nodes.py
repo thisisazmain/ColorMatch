@@ -127,7 +127,8 @@ def base_rec709(
 
 def meaningful_node_keys(params: Params,
                          node_enabled: dict[str, bool] | None = None,
-                         include_all: bool = False) -> list[str]:
+                         include_all: bool = False,
+                         include_cst: bool = True) -> list[str]:
     """Adaptive node count (v2.8): only nodes this clip needs.
 
     CST In/Out are always included (LOG conversion in/out). A grade
@@ -138,7 +139,9 @@ def meaningful_node_keys(params: Params,
     ``include_all`` is the Advanced "show all nodes" override.
     """
     if include_all:
-        return list(NODE_KEYS)
+        keys = list(NODE_KEYS)
+        return keys if include_cst else [k for k in keys
+                                          if k not in ("cst_in", "cst_out")]
     enabled = all_nodes_on()
     if node_enabled:
         enabled.update(node_enabled)
@@ -178,10 +181,13 @@ def meaningful_node_keys(params: Params,
             or any(_amount(k) >= 1
                    for k in ("grain", "glow", "halation", "vignette"))),
     }
-    keys = ["cst_in"]
+    # include_cst=False: project already color managed / clip already
+    # has CST nodes — exporting ours would double-convert (issue I-2).
+    keys = ["cst_in"] if include_cst else []
     keys += [k for k in GRADE_STEP_KEYS
              if meaningful.get(k) and enabled.get(k, True)]
-    keys.append("cst_out")
+    if include_cst:
+        keys.append("cst_out")
     return keys
 
 

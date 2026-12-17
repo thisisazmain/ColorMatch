@@ -21,9 +21,20 @@ left out; **Advanced / Tools > Show all nodes** brings back the full
 10 if you want to force-enable one by hand. The manual
 recipe and LUT paths are still there if you prefer them. Think of it as a fast,
 explainable starting point that does most of the match, leaving you the
-final 10–15% (masks and finishing) by eye. Node 09 finishing includes Noise reduction (default 35) and Sharpen (default 25) sliders for dark LOG grain; they are preview-only spatial ops, excluded from the color-only LUT, with Resolve equivalents in the Node 09 recipe card.
+masks and final finishing to you by eye. Node 09 finishing includes Noise reduction (default 35) and Sharpen (default 25) sliders for dark LOG grain; they are preview-only spatial ops, excluded from the color-only LUT, with Resolve equivalents in the Node 09 recipe card.
 
-Everything runs on your Mac. No accounts, no uploads, no telemetry.
+Everything runs on your Mac. No accounts, no uploads, no telemetry,
+no web fonts — fully offline.
+
+**v2.9 safety fixes** (same design): "Project already color managed"
+toggle skips CST In/Out so a managed project is never converted
+twice, with a color-chain diagram; reference black bars/borders are
+auto-cropped (toggleable) with an exclude-rectangle option; profiles
+show **Calibrated** (Sony S-Log3/S-Gamut3.Cine only) or **Estimated**
+badges, with an iPhone HDR/HLG warning; PowerGrade .drx is tested in
+free Resolve **21.2.1** — after a Resolve update run the in-app
+**Self-test** (Send to DaVinci > PowerGrade Self-test + diagnostics)
+and fall back to the LUT/checklist if import fails. No autosave.
 
 ---
 
@@ -108,7 +119,7 @@ send it back with a note about what you clicked.
    Skin protection % slider in the Grade panel).
 4. **Send to DaVinci** (three option cards under the viewer; the
    heading shows how many nodes this clip needs):
-   **PowerGrade node tree (recommended, automatic)**: Prepare
+   **PowerGrade node tree (recommended)**: Prepare
    PowerGrade ZIP, download, unzip, and keep the .drx + .dpx pair
    inside its `colormatch-grade` folder (importing loose files can
    fail). In Resolve: Color page > Gallery > PowerGrade album >

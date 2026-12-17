@@ -130,7 +130,7 @@ def test_resolve_values_clamped():
 
 def test_app_wires_powergrade_and_version():
     app = open("app.py", encoding="utf-8").read()
-    assert 'APP_VERSION = "2.8"' in app
+    assert 'APP_VERSION = "2.9"' in app
     assert "Download PowerGrade ZIP" in app
     assert "build_powergrade_zip" in app
     assert "PowerGrade + LUT" in app
