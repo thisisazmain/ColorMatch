@@ -114,8 +114,12 @@ bash macos/build_mac_app.sh
 Every build starts clean (old `dist`, `build`, `.venv-build` are
 deleted) and installs the pinned package set in
 `macos/requirements-macos.txt`, generates the icon, and produces
-`dist/ColorMatch.app` and `dist/ColorMatch.dmg`. It prints the next
-steps when it finishes. (Prerequisites are the same as above:
+`dist/ColorMatch.app` and `dist/ColorMatch.dmg`. Before making the
+DMG it runs the built app's own import check (`--bundle-check`:
+unittest, pyparsing, matplotlib, NumPy, OpenCV, Streamlit, every
+ColorMatch module, font-cache seed) and stops with an error if
+anything is missing — look for `Bundle check OK: imports`. It
+prints the next steps when it finishes. (Prerequisites are the same as above:
 `brew install python@3.12` and, for video frame picking,
 `brew install ffmpeg`.)
 

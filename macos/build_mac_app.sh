@@ -145,6 +145,22 @@ echo "Ad-hoc signing..."
 codesign --force --deep --sign - dist/ColorMatch.app
 codesign --verify --deep --strict dist/ColorMatch.app
 
+# Smoke check: actually RUN the built app's import check. File
+# presence checks above cannot catch a missing Python module (an
+# excluded "unittest" once shipped a bundle that died on launch via
+# matplotlib -> pyparsing.testing -> unittest). This imports
+# unittest, pyparsing.testing, matplotlib.pyplot, NumPy core, cv2,
+# Streamlit and every colormatch module inside the signed .app, and
+# verifies the font-cache seed; any failure stops the build here,
+# before a DMG is created.
+echo "Running bundle import check inside ColorMatch.app..."
+if ! dist/ColorMatch.app/Contents/MacOS/ColorMatch --bundle-check; then
+  echo "ERROR: ColorMatch.app failed its import check (see above)."
+  echo "Do not install this build. Send this message back."
+  exit 1
+fi
+echo "Bundle check OK: imports inside the app."
+
 # --- DMG with Applications shortcut --------------------------------------
 echo "Creating dist/ColorMatch.dmg..."
 STAGING="$(mktemp -d)"

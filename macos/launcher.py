@@ -51,6 +51,11 @@ from pathlib import Path
 APP_NAME = "ColorMatch"
 HEALTH_PATH = "/_stcore/health"
 SERVER_FLAG = "--streamlit-server"
+# Build-time smoke check: build_mac_app.sh runs the built .app with
+# this flag before creating the DMG; it imports everything the first
+# script run needs and exits nonzero on any failure, so a bundle
+# with a missing module can never ship again.
+BUNDLE_CHECK_FLAG = "--bundle-check"
 # Finder-launched apps inherit a minimal PATH without Homebrew.
 EXTRA_PATH_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 # matplotlib 3.10.3 (pinned in requirements-macos.txt) caches its font
@@ -418,6 +423,85 @@ def prewarm_imports(importer=None, clock=time.perf_counter) -> float:
     return clock() - start
 
 
+# Modules the built .app must be able to import, checked by
+# --bundle-check at build time. unittest/pyparsing.testing are here
+# because excluding "unittest" in the spec once shipped a bundle
+# that died on launch: colormatch.scopes -> matplotlib -> rcsetup ->
+# _fontconfig_pattern -> pyparsing -> pyparsing.testing -> unittest.
+# The colormatch.* entries come from PREWARM_MODULES so the check
+# always covers every engine module the app imports.
+BUNDLE_CHECK_MODULES = (
+    "unittest",
+    "pyparsing.testing",
+    "matplotlib.pyplot",
+    "numpy._core._exceptions",
+    "cv2",
+    "PIL.Image",
+    "streamlit",
+    "streamlit.web.cli",
+    "colormatch",
+) + tuple(m for m in PREWARM_MODULES if m.startswith("colormatch."))
+
+
+def _font_seed_version(root: Path) -> int:
+    """FontManager cache version from the bundled seed metadata."""
+    _, meta_path = font_seed_paths(root, FONTLIST_VERSION)
+    meta = _load_json(meta_path)
+    if isinstance(meta, dict) and isinstance(
+            meta.get("fontmanager_version"), int):
+        return meta["fontmanager_version"]
+    return FONTLIST_VERSION
+
+
+def run_bundle_check(importer=None, root: Path | None = None,
+                     home: Path | None = None, out=None) -> int:
+    """Import everything the app needs; return 0 only if all pass.
+
+    Run by build_mac_app.sh against the built .app before the DMG is
+    created. Also verifies the bundled matplotlib font-cache seed is
+    present and usable. Prints one line per check plus a final
+    "Bundle check OK: imports ..." / "Bundle check FAILED: ...".
+    """
+    importer = importer or importlib.import_module
+    emit = out or (lambda line: print(line, flush=True))
+    root = root or resource_root()
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    # Same forced cache location as the real launch, seeded first so
+    # importing matplotlib.pyplot here cannot trigger a font scan.
+    os.environ["MPLCONFIGDIR"] = str(mpl_config_dir(home))
+    os.environ["XDG_CACHE_HOME"] = str(cache_dir(home))
+    os.environ["MPLBACKEND"] = "Agg"
+    failures = []
+
+    version = _font_seed_version(root)
+    seed_path, meta_path = font_seed_paths(root, version)
+    seed = _load_json(seed_path) if seed_path.is_file() else None
+    if seed is not None and _validate_fontlist(
+            seed, root, version) is not None and meta_path.is_file():
+        emit(f"Bundle check: font cache seed present ({seed_path})")
+    else:
+        failures.append(f"font cache seed missing/unusable: {seed_path}")
+        emit(f"Bundle check FAILED: font cache seed at {seed_path}")
+    emit(f"Bundle check: {ensure_font_cache(home=home, root=root)}")
+
+    for name in BUNDLE_CHECK_MODULES:
+        try:
+            importer(name)
+        except Exception as exc:
+            failures.append(f"{name}: {exc!r}")
+            emit(f"Bundle check FAILED: import {name}: {exc!r}")
+        else:
+            emit(f"Bundle check: import {name} OK")
+
+    if failures:
+        emit("Bundle check FAILED: " + "; ".join(failures))
+        return 1
+    emit(f"Bundle check OK: imports ({len(BUNDLE_CHECK_MODULES)} "
+         "modules) + font cache seed")
+    return 0
+
+
 def _prewarm_in_background() -> threading.Thread:
     def _run() -> None:
         elapsed = prewarm_imports()
@@ -655,6 +739,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == [SERVER_FLAG]:
         return run_streamlit_server(int(argv[1]))
+    if argv[:1] == [BUNDLE_CHECK_FLAG]:
+        return run_bundle_check()
 
     dirs = ensure_writable_dirs()
     lock = SingleInstance(dirs["support"] / "launcher.lock")

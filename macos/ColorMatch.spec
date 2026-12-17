@@ -70,6 +70,12 @@ hiddenimports += [
     "numpy._core._exceptions",
     "numpy._core._multiarray_umath",
     "numpy.core._exceptions",
+    # Imported dynamically by launcher --bundle-check (and, via
+    # pyparsing.testing, by matplotlib itself at launch): force
+    # them in so static analysis can never drop them.
+    "unittest",
+    "pyparsing.testing",
+    "matplotlib.pyplot",
 ]
 
 a = Analysis(
@@ -81,17 +87,22 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # Nothing here is imported by the app; keeping them out shrinks
-    # the bundle and the import graph the frozen app must load.
+    # ONLY provably-safe excludes. Never exclude stdlib modules:
+    # excluding "unittest" shipped a bundle that died on launch
+    # (colormatch.scopes -> matplotlib -> rcsetup ->
+    # _fontconfig_pattern -> pyparsing -> pyparsing.testing ->
+    # unittest), and doctest/pydoc/tkinter/setuptools/pkg_resources
+    # are likewise imported by pinned deps (matplotlib, numpy,
+    # pandas, streamlit) on paths static analysis cannot see.
+    # What remains: scipy/skimage are not installed for the Mac
+    # build and not imported by app.py/colormatch/Streamlit, and
+    # the *.tests suites are only reached via explicit test
+    # runners (numpy.test()/matplotlib.test()), never at import.
+    # The built .app is import-checked (--bundle-check) before the
+    # DMG is made, so any future bad exclude fails the build.
     excludes=[
-        "tkinter", "_tkinter",
-        "pytest", "_pytest", "IPython", "ipykernel", "notebook",
-        "jupyter", "jupyter_client", "jupyter_core",
         "scipy", "skimage",
-        "unittest", "doctest", "pydoc",
-        "setuptools", "pip", "wheel", "pkg_resources",
         "matplotlib.tests", "numpy.tests", "PIL.tests",
-        "streamlit.testing",
     ],
     noarchive=False,
     optimize=1,  # strip assert statements from bundled modules

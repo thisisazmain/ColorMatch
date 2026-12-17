@@ -167,9 +167,8 @@ def test_spec_collects_compiled_packages():
     assert "collect_all" in spec_text
     # The NumPy-core regression guard must stay.
     assert "numpy._core._exceptions" in spec_text
-    # Lean bundle: unused/heavy packages excluded, binaries stripped.
-    for excluded in ('"scipy"', '"skimage"', '"tkinter"', '"IPython"',
-                     '"pytest"'):
+    # Lean bundle: only provably-safe excludes, binaries stripped.
+    for excluded in ('"scipy"', '"skimage"'):
         assert excluded in spec_text
     assert "strip=True" in spec_text
     assert "optimize=1" in spec_text
@@ -448,3 +447,98 @@ def test_build_and_spec_bundle_font_seed():
     assert "fontcache-seed" in spec_text
     # NumPy-core regression guard stays.
     assert "numpy._core._exceptions" in spec_text
+
+
+# ------------------------------------------------------- bundle check
+def _seeded_root(tmp_path):
+    """Bundle root with mpl-data font + valid font-cache seed."""
+    root = _fake_bundle(
+        tmp_path, seed_entries=[_entry("fonts/ttf/DejaVuSans.ttf")])
+    return root, tmp_path / "home"
+
+
+def test_spec_never_excludes_stdlib_or_runtime_deps():
+    spec_text = (ROOT / "macos" / "ColorMatch.spec").read_text()
+    excludes = spec_text.split("excludes=[", 1)[1].split("]", 1)[0]
+    # The unittest incident: stdlib/runtime modules pinned deps
+    # import on unseen paths must never be excluded again.
+    for name in ("unittest", "doctest", "pydoc", "tkinter",
+                 "_tkinter", "setuptools", "pip", "wheel",
+                 "pkg_resources", "pytest", "IPython",
+                 "streamlit.testing"):
+        assert f'"{name}"' not in excludes, name
+    # Only not-installed packages + explicit-runner test suites.
+    for name in ("scipy", "skimage", "matplotlib.tests",
+                 "numpy.tests", "PIL.tests"):
+        assert f'"{name}"' in excludes, name
+    # Bundle-check imports are forced in as hidden imports (the
+    # launcher imports them dynamically, by name).
+    hidden = spec_text.split("hiddenimports += [", 1)[1].split("]", 1)[0]
+    for name in ("unittest", "pyparsing.testing",
+                 "matplotlib.pyplot"):
+        assert f'"{name}"' in hidden, name
+
+
+def test_bundle_check_modules_cover_incident_and_engine():
+    mods = launcher.BUNDLE_CHECK_MODULES
+    for name in ("unittest", "pyparsing.testing",
+                 "matplotlib.pyplot", "numpy._core._exceptions",
+                 "cv2", "streamlit"):
+        assert name in mods, name
+    engine = {m for m in launcher.PREWARM_MODULES
+              if m.startswith("colormatch.")}
+    assert engine <= set(mods)
+    assert "colormatch.scopes" in mods  # traceback entry point
+
+
+def test_bundle_check_passes_with_seed_and_imports(tmp_path):
+    root, home = _seeded_root(tmp_path)
+    seen, lines = [], []
+    rc = launcher.run_bundle_check(
+        importer=seen.append, root=root, home=home,
+        out=lines.append)
+    assert rc == 0
+    assert seen == list(launcher.BUNDLE_CHECK_MODULES)
+    assert any("font cache seed present" in line for line in lines)
+    assert lines[-1].startswith("Bundle check OK: imports")
+
+
+def test_bundle_check_fails_on_missing_module(tmp_path):
+    root, home = _seeded_root(tmp_path)
+    lines = []
+
+    def importer(name):
+        if name == "unittest":
+            raise ModuleNotFoundError("No module named 'unittest'")
+
+    rc = launcher.run_bundle_check(
+        importer=importer, root=root, home=home, out=lines.append)
+    assert rc == 1
+    assert any("FAILED: import unittest" in line for line in lines)
+    assert lines[-1].startswith("Bundle check FAILED:")
+
+
+def test_bundle_check_fails_without_font_seed(tmp_path):
+    lines = []
+    rc = launcher.run_bundle_check(
+        importer=lambda name: None, root=tmp_path,
+        home=tmp_path / "home", out=lines.append)
+    assert rc == 1
+    assert any("font cache seed" in line and "FAILED" in line
+               for line in lines)
+
+
+def test_main_dispatches_bundle_check(monkeypatch):
+    monkeypatch.setattr(launcher, "run_bundle_check", lambda: 7)
+    assert launcher.main([launcher.BUNDLE_CHECK_FLAG]) == 7
+
+
+def test_build_runs_bundle_check_before_dmg():
+    build = (ROOT / "macos" / "build_mac_app.sh").read_text()
+    check = ("dist/ColorMatch.app/Contents/MacOS/ColorMatch "
+             "--bundle-check")
+    assert check in build
+    assert "Bundle check OK: imports" in build
+    # Signed app is checked, and the DMG is only made after it passes.
+    assert build.index("codesign --verify") < build.index(check)
+    assert build.index(check) < build.index("hdiutil create")
