@@ -30,7 +30,10 @@ hiddenimports = collect_submodules("colormatch")
 # Streamlit needs its static frontend + package metadata at runtime;
 # pywebview needs its Cocoa backend. collect_all grabs data, binaries
 # and hidden imports for both.
-for package in ("streamlit", "webview"):
+# numpy/cv2/skimage/scipy ship compiled submodules PyInstaller's static
+# analysis can miss (numpy._core._exceptions was missing in the first
+# Mac build); collect_all forces every submodule/binary/data in.
+for package in ("streamlit", "webview", "numpy", "cv2", "skimage", "scipy"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     datas += pkg_datas
     binaries += pkg_binaries
@@ -48,6 +51,11 @@ for package in ("streamlit", "altair", "pydeck", "pyarrow", "pandas",
 hiddenimports += [
     "streamlit.web.cli",
     "webview.platforms.cocoa",
+    # Explicit: the exact module missing in the first Mac build, plus
+    # its compiled neighbours, so a hooks regression cannot drop them.
+    "numpy._core._exceptions",
+    "numpy._core._multiarray_umath",
+    "numpy.core._exceptions",
 ]
 
 a = Analysis(

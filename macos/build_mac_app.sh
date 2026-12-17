@@ -50,14 +50,24 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
 fi
 
 # --- Build environment ---------------------------------------------------
-if [ ! -x ".venv-build/bin/python" ]; then
-  echo "Creating .venv-build (first build only)..."
-  "$PYTHON" -m venv .venv-build
-fi
-echo "Installing packages (internet needed this one time)..."
+# ALWAYS start clean. Reusing an old .venv-build/dist/build is how the
+# first Mac build shipped NumPy 2.5.5 bundled by an old PyInstaller
+# ("No module named 'numpy._core._exceptions'"). Deleting them forces
+# the pinned set in macos/requirements-macos.txt to be installed fresh.
+echo "Cleaning old build (dist, build, .venv-build)..."
+rm -rf dist build .venv-build
+echo "Creating .venv-build..."
+"$PYTHON" -m venv .venv-build
+echo "Installing pinned packages (internet needed)..."
 .venv-build/bin/python -m pip install --quiet --upgrade pip
+# ONLY the pinned macOS file -- NOT ../requirements.txt, which is
+# unpinned for the web version and would pull incompatible versions.
 .venv-build/bin/python -m pip install --quiet \
-  -r requirements.txt -r macos/requirements-macos.txt
+  -r macos/requirements-macos.txt
+.venv-build/bin/python - <<'PYEOF'
+import numpy, numpy._core._exceptions, cv2, skimage, scipy, streamlit
+print("Pinned check OK: numpy", numpy.__version__)
+PYEOF
 
 # --- Icon + app bundle ---------------------------------------------------
 echo "Generating icon..."
@@ -67,6 +77,17 @@ echo "Building dist/ColorMatch.app (this takes a few minutes)..."
 .venv-build/bin/python -m PyInstaller \
   --noconfirm --clean --distpath dist --workpath build \
   macos/ColorMatch.spec
+
+# Smoke check: the compiled NumPy core must be inside the bundle.
+# (This is the exact piece missing in the first Mac build.)
+if ! find dist/ColorMatch.app -path "*numpy/_core*" \
+      \( -name "_exceptions*" -o -name "_multiarray_umath*" \) \
+      | grep -q .; then
+  echo "ERROR: NumPy core is missing inside ColorMatch.app."
+  echo "Do not install this build. Send this message back."
+  exit 1
+fi
+echo "Bundle check OK: NumPy core present inside the app."
 
 if [ ! -d "dist/ColorMatch.app" ]; then
   echo "Build finished but dist/ColorMatch.app is missing."

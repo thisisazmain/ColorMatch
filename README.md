@@ -111,8 +111,9 @@ git pull
 bash macos/build_mac_app.sh
 ```
 
-The first build creates `.venv-build`, downloads packages (internet
-this one time), generates the icon, and produces
+Every build starts clean (old `dist`, `build`, `.venv-build` are
+deleted) and installs the pinned package set in
+`macos/requirements-macos.txt`, generates the icon, and produces
 `dist/ColorMatch.app` and `dist/ColorMatch.dmg`. It prints the next
 steps when it finishes. (Prerequisites are the same as above:
 `brew install python@3.12` and, for video frame picking,

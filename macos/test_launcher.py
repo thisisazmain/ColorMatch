@@ -142,3 +142,34 @@ def test_spec_and_build_script_present():
     assert "Applications" in build
     if sys.platform == "darwin":
         pytest.skip("packaging files only checked as text here")
+
+
+def test_macos_requirements_fully_pinned_compatible():
+    req = (ROOT / "macos" / "requirements-macos.txt").read_text()
+    for pin in ("numpy==2.2.6", "pyinstaller==6.14.2",
+                "opencv-python==4.11.0.86", "scikit-image==0.25.2",
+                "scipy==1.15.3", "streamlit==1.46.1"):
+        assert pin in req
+    # The broken combination must never come back.
+    assert "numpy==2.5" not in req and "pyinstaller==6.11" not in req
+    for line in req.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            assert "==" in line, f"unpinned macOS build dep: {line}"
+
+
+def test_spec_collects_compiled_packages():
+    spec_text = (ROOT / "macos" / "ColorMatch.spec").read_text()
+    for pkg in ('"numpy"', '"cv2"', '"skimage"', '"scipy"'):
+        assert pkg in spec_text
+    assert "collect_all" in spec_text
+    assert "numpy._core._exceptions" in spec_text
+
+
+def test_build_script_cleans_and_uses_pinned_only():
+    build = (ROOT / "macos" / "build_mac_app.sh").read_text()
+    assert "rm -rf dist build .venv-build" in build
+    assert "-r macos/requirements-macos.txt" in build
+    assert "-r requirements.txt" not in build
+    assert "--clean" in build and "--noconfirm" in build
+    assert "numpy/_core" in build  # bundle smoke check

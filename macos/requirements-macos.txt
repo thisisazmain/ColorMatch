@@ -1,5 +1,18 @@
-# Extra packages for building the macOS .app (build_mac_app.sh installs
-# these into .venv-build together with ../requirements.txt).
-# Pinned so the build is reproducible on the user's M1 Mac.
+# Pinned packages for building the macOS .app ONLY.
+# build_mac_app.sh installs ONLY this file (not ../requirements.txt):
+# the web requirements are unpinned and in Dec 2026 pulled NumPy 2.5.5,
+# which the then-pinned PyInstaller 6.11.1 bundled incompletely
+# ("No module named 'numpy._core._exceptions'" at launch).
+# This set is a known-compatible combination for Python 3.12 / arm64:
+# NumPy 2.2.x + PyInstaller 6.14 + matching OpenCV/scikit-image/SciPy.
+# Do not bump one line alone; bump and re-test the whole set.
+numpy==2.2.6
+opencv-python==4.11.0.86
+scikit-image==0.25.2
+scipy==1.15.3
+Pillow==11.2.1
+matplotlib==3.10.3
+streamlit==1.46.1
 pywebview==5.3.2
-pyinstaller==6.11.1
+pyinstaller==6.14.2
+pyinstaller-hooks-contrib==2025.5
