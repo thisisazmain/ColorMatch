@@ -498,7 +498,9 @@ def test_bundle_check_passes_with_seed_and_imports(tmp_path):
         importer=seen.append, root=root, home=home,
         out=lines.append)
     assert rc == 0
-    assert seen == list(launcher.BUNDLE_CHECK_MODULES)
+    expected = list(launcher.BUNDLE_CHECK_MODULES) + (
+        ["AppKit", "Foundation"] if sys.platform == "darwin" else [])
+    assert seen == expected
     assert any("font cache seed present" in line for line in lines)
     assert lines[-1].startswith("Bundle check OK: imports")
 
