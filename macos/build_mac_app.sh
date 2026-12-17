@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Build ColorMatch.app + ColorMatch.dmg on your Mac — one command:
+#
+#     bash macos/build_mac_app.sh
+#
+# What it does:
+#   1. Creates .venv-build and installs ColorMatch's packages plus
+#      pywebview + PyInstaller (internet needed this one time).
+#   2. Generates the app icon (macos/ColorMatch.icns).
+#   3. Builds dist/ColorMatch.app (Apple Silicon, macOS 12+).
+#   4. Ad-hoc code-signs it (free, personal use — no Apple Developer
+#      account, no $99 notarization).
+#   5. Creates dist/ColorMatch.dmg with an Applications shortcut.
+#
+# The app itself runs fully offline and writes nothing inside the .app.
+set -euo pipefail
+cd "$(dirname "$0")/.."  # repo root (this script lives in macos/)
+
+if [ "$(uname -s)" != "Darwin" ]; then
+  echo "This build must run on your Mac (it creates a macOS .app)."
+  exit 1
+fi
+if [ "$(uname -m)" != "arm64" ]; then
+  echo "Note: this Mac is not Apple Silicon (arm64); the app is built"
+  echo "for the architecture of the Python below."
+fi
+
+# --- Find Python 3.12 (3.10+ accepted), same search as run.sh ----------
+PYTHON=""
+for candidate in python3.12 /opt/homebrew/bin/python3.12 /usr/local/bin/python3.12 python3.11 python3.10 python3; do
+  if command -v "$candidate" >/dev/null 2>&1; then
+    if "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
+      PYTHON="$candidate"
+      break
+    fi
+  fi
+done
+if [ -z "$PYTHON" ]; then
+  echo "Python 3.10 or newer was not found."
+  echo "Open Terminal and type:"
+  echo "    brew install python@3.12"
+  echo "Then run:  bash macos/build_mac_app.sh"
+  exit 1
+fi
+echo "Using Python: $($PYTHON --version) ($PYTHON)"
+
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo "Note: ffmpeg not found. The app still builds and works with"
+  echo "still images; video frame picking needs:  brew install ffmpeg"
+fi
+
+# --- Build environment ---------------------------------------------------
+if [ ! -x ".venv-build/bin/python" ]; then
+  echo "Creating .venv-build (first build only)..."
+  "$PYTHON" -m venv .venv-build
+fi
+echo "Installing packages (internet needed this one time)..."
+.venv-build/bin/python -m pip install --quiet --upgrade pip
+.venv-build/bin/python -m pip install --quiet \
+  -r requirements.txt -r macos/requirements-macos.txt
+
+# --- Icon + app bundle ---------------------------------------------------
+echo "Generating icon..."
+.venv-build/bin/python macos/make_icon.py
+
+echo "Building dist/ColorMatch.app (this takes a few minutes)..."
+.venv-build/bin/python -m PyInstaller \
+  --noconfirm --clean --distpath dist --workpath build \
+  macos/ColorMatch.spec
+
+if [ ! -d "dist/ColorMatch.app" ]; then
+  echo "Build finished but dist/ColorMatch.app is missing."
+  echo "Copy the error text above and send it back."
+  exit 1
+fi
+
+# --- Ad-hoc signature (free; personal use) -------------------------------
+echo "Ad-hoc signing..."
+codesign --force --deep --sign - dist/ColorMatch.app
+codesign --verify --deep --strict dist/ColorMatch.app
+
+# --- DMG with Applications shortcut --------------------------------------
+echo "Creating dist/ColorMatch.dmg..."
+STAGING="$(mktemp -d)"
+trap 'rm -rf "$STAGING"' EXIT
+cp -R dist/ColorMatch.app "$STAGING/"
+ln -s /Applications "$STAGING/Applications"
+rm -f dist/ColorMatch.dmg
+hdiutil create -volname "ColorMatch" -srcfolder "$STAGING" \
+  -ov -format UDZO dist/ColorMatch.dmg >/dev/null
+
+echo ""
+echo "=============================================================="
+echo "Done:  dist/ColorMatch.app   and   dist/ColorMatch.dmg"
+echo ""
+echo "Next steps:"
+echo "  1. Open dist/ColorMatch.dmg"
+echo "  2. Drag ColorMatch onto the Applications folder in that window"
+echo "  3. Open Applications, RIGHT-CLICK ColorMatch, choose Open,"
+echo "     then click Open again. (One time only — macOS asks because"
+echo "     this personal build is not notarized by Apple. After that,"
+echo "     double-click works normally, and you can drag ColorMatch"
+echo "     to your Dock.)"
+echo "  4. Check the top of the window says VERSION 2.9."
+echo ""
+echo "If macOS still blocks it: Apple menu > System Settings >"
+echo "Privacy & Security > scroll down > Open Anyway."
+echo "=============================================================="

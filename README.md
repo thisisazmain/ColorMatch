@@ -93,6 +93,58 @@ send it back with a note about what you clicked.
 
 ---
 
+## Mac app (ColorMatch.app — no Terminal, no browser)
+
+You can build ColorMatch as a real Mac app you open from Applications
+or the Dock. It is the **same v2.9** inside, in its own native window.
+The web version is **not** removed or changed: `./run.sh` + browser
+stays exactly as before, as an emergency fallback.
+Building happens on your Mac, one command; it is free (personal build,
+no Apple Developer account).
+
+### 1. Update and build (one time, a few minutes)
+
+In Terminal, inside the ColorMatch folder:
+
+```bash
+git pull
+bash macos/build_mac_app.sh
+```
+
+The first build creates `.venv-build`, downloads packages (internet
+this one time), generates the icon, and produces
+`dist/ColorMatch.app` and `dist/ColorMatch.dmg`. It prints the next
+steps when it finishes. (Prerequisites are the same as above:
+`brew install python@3.12` and, for video frame picking,
+`brew install ffmpeg`.)
+
+### 2. Install
+
+1. Open `dist/ColorMatch.dmg`.
+2. Drag **ColorMatch** onto the **Applications** folder in that window.
+3. Open **Applications**, **right-click ColorMatch → Open**, then click
+   **Open** again. This is one time only: macOS asks because this
+   personal build is not notarized by Apple (that needs the paid
+   $99/year developer program — not needed for your own Mac).
+   If macOS still blocks it: Apple menu → **System Settings →
+   Privacy & Security** → scroll down → **Open Anyway**.
+4. After that, double-click works normally. Drag ColorMatch to your
+   Dock if you like. Check the top of the window says **VERSION 2.9**.
+
+### 3. Using / updating the app
+
+- Quit with the red window button or `Cmd+Q`; the engine stops with it.
+- Your settings/presets/calibration stay in `~/.colormatch`, shared
+  with the `./run.sh` version. Nothing is written inside the .app.
+- To update after a new version: `git pull`, then
+  `bash macos/build_mac_app.sh` again, and drag the new app over the old one
+  in Applications (choose Replace).
+- If the app window shows a "could not start" message, it names a log
+  file in `~/Library/Logs/ColorMatch/` — send that file back with a
+  screenshot.
+
+---
+
 ## How to use it
 
 1. **Tell it your camera** (left sidebar): make, model, and the profile
