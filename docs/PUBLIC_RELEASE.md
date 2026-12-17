@@ -24,15 +24,22 @@ below happens until you do it.
    Danger Zone → Change visibility → Public.
 4. **Set description + topics:** repo home page → gear icon next to
    "About" → paste the description and topics above.
-5. **Create the release tag:** either push a tag, or on GitHub go to
+5. **Add the release workflow (one manual step).** The connected
+   GitHub integration cannot write workflow files (403, missing
+   Workflows permission), so add it once in the web UI: repo →
+   **Add file → Create new file** → name it
+   `.github/workflows/release-macos.yml` → paste the contents of that
+   file from your local ColorMatch folder → Commit. (Alternative:
+   grant the GitHub app Workflows permission, then it can be pushed.)
+6. **Create the release tag:** either push a tag, or on GitHub go to
    Actions → "Release macOS DMG" → Run workflow → tag `v2.9.0`.
    The workflow tests the code, builds the DMG on an Apple Silicon
    runner, and publishes it to GitHub Releases with a SHA-256 checksum.
-6. **Verify the release:** open Releases → latest → download
+7. **Verify the release:** open Releases → latest → download
    `ColorMatch.dmg`, install it, confirm VERSION 2.9 opens fast.
    The README download link points to `releases/latest`, so it works
    as soon as the first release exists.
-7. **Share the repo link.** People find it via search/topics; the
+8. **Share the repo link.** People find it via search/topics; the
    README is the landing page.
 
 ## Gatekeeper / notarization
