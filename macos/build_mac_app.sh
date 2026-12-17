@@ -69,6 +69,42 @@ import numpy, numpy._core._exceptions, cv2, streamlit
 print("Pinned check OK: numpy", numpy.__version__)
 PYEOF
 
+# --- Matplotlib font-cache seed -------------------------------------------
+# Scanning every system font takes >5s on macOS ("Matplotlib is
+# building the font cache..."). Generate that cache HERE, once, on
+# this Mac, and bundle it in the .app; the launcher installs it into
+# ~/Library/Caches/ColorMatch/matplotlib before the server starts
+# (pruning entries whose font files are gone), so launches never scan.
+echo "Generating matplotlib font cache seed (one-time font scan)..."
+rm -rf macos/fontcache-seed
+mkdir -p macos/fontcache-seed
+MPLBACKEND=Agg MPLCONFIGDIR="$PWD/macos/fontcache-seed" \
+  .venv-build/bin/python - <<'PYEOF'
+import json
+from pathlib import Path
+
+import matplotlib
+from matplotlib import font_manager
+
+seed_dir = Path("macos/fontcache-seed")
+version = font_manager.FontManager.__version__
+fontlist = seed_dir / f"fontlist-v{version}.json"
+if not fontlist.is_file():
+    raise SystemExit(f"font cache seed was not created: {fontlist}")
+entries = len(font_manager.fontManager.ttflist) + \
+    len(font_manager.fontManager.afmlist)
+meta = {
+    "matplotlib_version": matplotlib.__version__,
+    "fontmanager_version": version,
+    "fontlist_file": fontlist.name,
+    "entries": entries,
+}
+(seed_dir / "fontlist-seed.meta.json").write_text(
+    json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+print(f"Font cache seed OK: {fontlist} ({entries} fonts, "
+      f"matplotlib {matplotlib.__version__})")
+PYEOF
+
 # --- Icon + app bundle ---------------------------------------------------
 echo "Generating icon..."
 .venv-build/bin/python macos/make_icon.py
@@ -88,6 +124,15 @@ if ! find dist/ColorMatch.app -path "*numpy/_core*" \
   exit 1
 fi
 echo "Bundle check OK: NumPy core present inside the app."
+
+# Smoke check: the font-cache seed must be inside the bundle, or
+# every launch pays the >5s system-font scan again.
+if ! find dist/ColorMatch.app -name "fontlist-v*.json" | grep -q .; then
+  echo "ERROR: matplotlib font cache seed is missing inside ColorMatch.app."
+  echo "Do not install this build. Send this message back."
+  exit 1
+fi
+echo "Bundle check OK: font cache seed present inside the app."
 
 if [ ! -d "dist/ColorMatch.app" ]; then
   echo "Build finished but dist/ColorMatch.app is missing."

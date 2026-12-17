@@ -301,3 +301,150 @@ def test_wait_for_health_aborts_when_closed():
         8501, timeout=10, closed=closed,
         opener=lambda url, timeout=1: (_ for _ in ()).throw(OSError()),
         sleep=lambda s: None)
+
+
+# ------------------------------------------------------- font cache seed
+def _fontlist(entries, version=launcher.FONTLIST_VERSION):
+    return {
+        "__class__": "FontManager",
+        "_version": version,
+        "defaultFamily": {"ttf": "DejaVu Sans", "afm": "Helvetica"},
+        "ttflist": entries,
+        "afmlist": [],
+    }
+
+
+def _entry(fname, name="DejaVu Sans"):
+    return {"fname": fname, "name": name, "style": "normal",
+            "variant": "normal", "weight": 400, "stretch": "normal",
+            "size": "scalable", "__class__": "FontEntry"}
+
+
+def _fake_bundle(tmp_path, seed_entries=None):
+    """Bundle root with mpl-data DejaVu + optional bundled seed."""
+    root = tmp_path / "bundle"
+    ttf = root / "matplotlib" / "mpl-data" / "fonts" / "ttf"
+    ttf.mkdir(parents=True)
+    (ttf / "DejaVuSans.ttf").write_bytes(b"font")
+    if seed_entries is not None:
+        import json
+
+        seed_dir = root / "macos"
+        seed_dir.mkdir()
+        (seed_dir / f"fontlist-v{launcher.FONTLIST_VERSION}.json"
+         ).write_text(json.dumps(_fontlist(seed_entries)))
+        (seed_dir / launcher.FONT_SEED_META).write_text(json.dumps({
+            "matplotlib_version": "3.10.3",
+            "fontmanager_version": launcher.FONTLIST_VERSION,
+            "fontlist_file":
+                f"fontlist-v{launcher.FONTLIST_VERSION}.json",
+            "entries": len(seed_entries)}))
+    return root
+
+
+def _cache_path(home):
+    return (launcher.mpl_config_dir(home)
+            / f"fontlist-v{launcher.FONTLIST_VERSION}.json")
+
+
+def test_server_env_forces_mplconfigdir(tmp_path):
+    env = launcher.server_env(
+        base_env={"PATH": "/usr/bin",
+                  "MPLCONFIGDIR": "/somewhere/else",
+                  "XDG_CACHE_HOME": "/somewhere/else"},
+        home=tmp_path)
+    assert env["MPLCONFIGDIR"] == str(launcher.mpl_config_dir(tmp_path))
+    assert env["XDG_CACHE_HOME"] == str(launcher.cache_dir(tmp_path))
+
+
+def test_font_cache_seeded_from_bundle_pruning_missing(tmp_path):
+    import json
+
+    home = tmp_path / "home"
+    root = _fake_bundle(tmp_path, seed_entries=[
+        _entry("fonts/ttf/DejaVuSans.ttf"),
+        _entry("/nonexistent/SystemFont.ttf", name="Ghost"),
+    ])
+    status = launcher.ensure_font_cache(home=home, root=root)
+    assert "seeded" in status and "dropped 1/2" in status
+    data = json.loads(_cache_path(home).read_text())
+    assert [e["name"] for e in data["ttflist"]] == ["DejaVu Sans"]
+    # Second launch: valid existing cache, no reseed/rebuild.
+    status = launcher.ensure_font_cache(home=home, root=root)
+    assert "valid existing" in status
+
+
+def test_font_cache_repairs_missing_entries_and_stale_lock(tmp_path):
+    import json
+
+    home = tmp_path / "home"
+    root = _fake_bundle(tmp_path)
+    cache = _cache_path(home)
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps(_fontlist([
+        _entry("fonts/ttf/DejaVuSans.ttf"),
+        _entry("/Volumes/ColorMatch/OldBundleFont.ttf", name="Ghost"),
+    ])))
+    lock = cache.with_name(cache.name + ".matplotlib-lock")
+    lock.write_text("")
+    status = launcher.ensure_font_cache(home=home, root=root)
+    assert "repaired" in status and "dropped 1/2" in status
+    assert "stale lock" in status and not lock.exists()
+    data = json.loads(cache.read_text())
+    assert [e["name"] for e in data["ttflist"]] == ["DejaVu Sans"]
+
+
+def test_font_cache_corrupt_cache_replaced_by_seed(tmp_path):
+    home = tmp_path / "home"
+    root = _fake_bundle(
+        tmp_path, seed_entries=[_entry("fonts/ttf/DejaVuSans.ttf")])
+    cache = _cache_path(home)
+    cache.parent.mkdir(parents=True)
+    cache.write_text("{ truncated json")
+    status = launcher.ensure_font_cache(home=home, root=root)
+    assert "seeded" in status
+    import json
+
+    assert json.loads(cache.read_text())["_version"] == \
+        launcher.FONTLIST_VERSION
+
+
+def test_font_cache_no_seed_never_raises(tmp_path):
+    home = tmp_path / "home"
+    root = _fake_bundle(tmp_path)  # no seed bundled (dev run)
+    status = launcher.ensure_font_cache(home=home, root=root)
+    assert "no usable seed" in status
+    assert not _cache_path(home).exists()
+
+
+def test_startup_prepare_runs_before_server_and_logs(tmp_path):
+    import threading
+
+    window, closed = _FakeWindow(), threading.Event()
+    order = []
+
+    def popen(*a, **k):
+        order.append("popen")
+        return _FakeProc()
+
+    task = launcher.StartupTask(
+        window, 9123, tmp_path / "server.log", closed, popen=popen,
+        wait=lambda port, timeout=90.0, closed=None: True,
+        prepare=lambda: order.append("prepare") or
+        "font cache: seeded (test)")
+    task.run()
+    assert order == ["prepare", "popen"]
+    assert "font cache: seeded (test)" in \
+        (tmp_path / "server.log").read_text()
+    assert window.loaded_url == "http://127.0.0.1:9123/"
+
+
+def test_build_and_spec_bundle_font_seed():
+    build = (ROOT / "macos" / "build_mac_app.sh").read_text()
+    assert "fontcache-seed" in build
+    assert "fontlist-seed.meta.json" in build
+    assert "font cache seed present" in build  # bundle smoke check
+    spec_text = (ROOT / "macos" / "ColorMatch.spec").read_text()
+    assert "fontcache-seed" in spec_text
+    # NumPy-core regression guard stays.
+    assert "numpy._core._exceptions" in spec_text

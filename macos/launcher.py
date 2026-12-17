@@ -5,10 +5,12 @@ instead of Terminal + browser. The window appears instantly with a
 branded splash while the exact same Streamlit app (app.py, v2.9
 UI/engine unchanged) starts as a child process on a free localhost
 port in parallel; when Streamlit answers its health check the same
-window navigates to the app. The server child also pre-warms the
-heavy imports (NumPy/OpenCV/matplotlib/...) in a background thread
-so the first script run is fast. Closing the window (even during
-loading) kills the server cleanly.
+window navigates to the app. Before the server starts, the launcher
+seeds/validates matplotlib's font cache (see ensure_font_cache) so
+the >5s system-font scan never runs at launch. The server child also
+pre-warms the heavy imports (NumPy/OpenCV/matplotlib/...) in a
+background thread so the first script run is fast. Closing the
+window (even during loading) kills the server cleanly.
 
 Frozen (PyInstaller .app) behaviour:
   * Resources (app.py, colormatch/) are read from sys._MEIPASS inside
@@ -39,6 +41,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -50,6 +53,12 @@ HEALTH_PATH = "/_stcore/health"
 SERVER_FLAG = "--streamlit-server"
 # Finder-launched apps inherit a minimal PATH without Homebrew.
 EXTRA_PATH_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
+# matplotlib 3.10.3 (pinned in requirements-macos.txt) caches its font
+# list as fontlist-v390.json inside MPLCONFIGDIR. The build script
+# records the exact version in the bundled seed metadata; this is the
+# fallback when no seed metadata is present (dev runs).
+FONTLIST_VERSION = 390
+FONT_SEED_META = "fontlist-seed.meta.json"
 
 
 # ---------------------------------------------------------------- paths
@@ -92,6 +101,179 @@ def ensure_writable_dirs(home: Path | None = None) -> dict[str, Path]:
         path.mkdir(parents=True, exist_ok=True)
     (dirs["cache"] / "matplotlib").mkdir(parents=True, exist_ok=True)
     return dirs
+
+
+def mpl_config_dir(home: Path | None = None) -> Path:
+    """MPLCONFIGDIR for the Mac app (forced, never inherited)."""
+    return cache_dir(home) / "matplotlib"
+
+
+# ------------------------------------------------------- font cache seed
+# Why this exists: matplotlib scans every system font the first time
+# font_manager imports and caches the result as
+# $MPLCONFIGDIR/fontlist-v390.json. On macOS that scan takes >5s (it
+# logs "Matplotlib is building the font cache..."). The cache is only
+# reused when the file parses, its _version matches, AND the best
+# matching font file still exists (findfont rebuilds otherwise); a
+# stale .matplotlib-lock file or a truncated cache (quit mid-write)
+# also forces a rebuild -- every launch. So before starting the
+# server the launcher validates/repairs the cache, or installs the
+# seed generated at build time on this same Mac (bundled in the .app),
+# pruning entries whose font files no longer exist. All stdlib: the
+# splash must not wait for a matplotlib import in this process.
+def _mpl_data_candidates(root: Path) -> list[Path]:
+    """Possible mpl-data locations (PyInstaller bundle / dev venv)."""
+    return [
+        root / "matplotlib" / "mpl-data",
+        root / "mpl-data",
+    ]
+
+
+def _font_file_exists(fname: str, root: Path) -> bool:
+    path = Path(fname)
+    if path.is_absolute():
+        return path.is_file()
+    # Bundled fonts are stored relative to matplotlib's data path.
+    return any((base / path).is_file()
+               for base in _mpl_data_candidates(root))
+
+
+def _validate_fontlist(data, root: Path, version: int):
+    """Return (pruned_data, dropped, total) or None if unusable.
+
+    Unusable = not a FontManager dict, wrong _version, no usable
+    TrueType entries, or the default DejaVu Sans missing -- in those
+    cases matplotlib would rebuild (or fail) anyway.
+    """
+    if not isinstance(data, dict):
+        return None
+    if data.get("__class__") != "FontManager":
+        return None
+    if data.get("_version") != version:
+        return None
+    total = dropped = 0
+    for key in ("ttflist", "afmlist"):
+        entries = data.get(key)
+        if not isinstance(entries, list):
+            return None
+        kept = []
+        for entry in entries:
+            total += 1
+            fname = entry.get("fname") if isinstance(entry, dict) else None
+            if fname and _font_file_exists(str(fname), root):
+                kept.append(entry)
+            else:
+                dropped += 1
+        data[key] = kept
+    if not data["ttflist"]:
+        return None
+    if not any(e.get("name") == "DejaVu Sans" for e in data["ttflist"]):
+        return None
+    return data, dropped, total
+
+
+def _load_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _atomic_write_json(path: Path, data) -> None:
+    """Write JSON via a temp file + os.replace (never truncated)."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                               prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def font_seed_paths(root: Path, version: int) -> tuple[Path, Path]:
+    """(seed fontlist, seed metadata) bundled inside the .app."""
+    seed_dir = root / "macos"
+    return (seed_dir / f"fontlist-v{version}.json",
+            seed_dir / FONT_SEED_META)
+
+
+def ensure_font_cache(home: Path | None = None,
+                      root: Path | None = None) -> str:
+    """Make sure a valid matplotlib font cache exists; return a log line.
+
+    Never raises: worst case matplotlib builds the cache itself once,
+    exactly as before this seeding existed.
+    """
+    root = root or resource_root()
+    config_dir = mpl_config_dir(home)
+    try:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        # Seed metadata (written at build time) pins the cache version.
+        version = FONTLIST_VERSION
+        seed_path, meta_path = font_seed_paths(root, version)
+        meta = _load_json(meta_path)
+        if isinstance(meta, dict) and isinstance(
+                meta.get("fontmanager_version"), int):
+            version = meta["fontmanager_version"]
+            seed_path, _ = font_seed_paths(root, version)
+        cache_path = config_dir / f"fontlist-v{version}.json"
+
+        # A leftover lock (quit mid-dump) makes every later cache save
+        # fail, so the scan repeats forever. No server is running yet
+        # (single-instance lock is held), so removing it is safe.
+        removed_locks = 0
+        for lock in config_dir.glob("fontlist-*.json.matplotlib-lock"):
+            try:
+                lock.unlink()
+                removed_locks += 1
+            except OSError:
+                pass
+        lock_note = (f", removed {removed_locks} stale lock(s)"
+                     if removed_locks else "")
+
+        existing = _load_json(cache_path) if cache_path.is_file() else None
+        checked = (_validate_fontlist(existing, root, version)
+                   if existing is not None else None)
+        if checked is not None:
+            data, dropped, total = checked
+            entries = len(data["ttflist"]) + len(data["afmlist"])
+            if dropped == 0:
+                return (f"font cache: valid existing {cache_path} "
+                        f"({entries} fonts{lock_note})")
+            _atomic_write_json(cache_path, data)
+            return (f"font cache: repaired {cache_path} "
+                    f"(dropped {dropped}/{total} missing-font entries, "
+                    f"{entries} fonts kept{lock_note})")
+
+        seed = _load_json(seed_path) if seed_path.is_file() else None
+        checked = (_validate_fontlist(seed, root, version)
+                   if seed is not None else None)
+        if checked is not None:
+            data, dropped, total = checked
+            _atomic_write_json(cache_path, data)
+            entries = len(data["ttflist"]) + len(data["afmlist"])
+            return (f"font cache: seeded {cache_path} from bundled "
+                    f"seed ({entries} fonts, dropped {dropped}/{total} "
+                    f"missing{lock_note})")
+
+        # No usable seed (dev run): drop a corrupt cache so matplotlib
+        # can write a clean one, then let it build once as before.
+        if cache_path.is_file():
+            try:
+                cache_path.unlink()
+            except OSError:
+                pass
+        return (f"font cache: no usable seed at {seed_path}; "
+                f"matplotlib will build {cache_path} once{lock_note}")
+    except Exception as exc:  # never block startup on the cache
+        return f"font cache: seeding skipped ({exc!r})"
 
 
 # ---------------------------------------------------------------- server
@@ -169,8 +351,11 @@ def server_env(base_env: dict | None = None,
             parts.insert(0, extra)
     env["PATH"] = os.pathsep.join(parts)
     cache = cache_dir(home)
-    env.setdefault("MPLCONFIGDIR", str(cache / "matplotlib"))
-    env.setdefault("XDG_CACHE_HOME", str(cache))
+    # FORCED, not setdefault: an inherited MPLCONFIGDIR/XDG_CACHE_HOME
+    # (e.g. from a shell profile) would point matplotlib at a cache
+    # the launcher never seeded/validated, rebuilding fonts per launch.
+    env["MPLCONFIGDIR"] = str(mpl_config_dir(home))
+    env["XDG_CACHE_HOME"] = str(cache)
     env["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] = "false"
     env["STREAMLIT_SERVER_HEADLESS"] = "true"
     env["STREAMLIT_CLIENT_TOOLBAR_MODE"] = "minimal"
@@ -253,6 +438,14 @@ def run_streamlit_server(port: int) -> int:
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
     os.chdir(root)
+    # Force the seeded cache location before anything imports
+    # matplotlib (the parent already set this; belt and braces for a
+    # directly re-exec'd child).
+    os.environ["MPLCONFIGDIR"] = str(mpl_config_dir())
+    os.environ["XDG_CACHE_HOME"] = str(cache_dir())
+    os.environ["MPLBACKEND"] = "Agg"
+    print(f"[colormatch] MPLCONFIGDIR={os.environ['MPLCONFIGDIR']}",
+          file=sys.stderr, flush=True)
     _prewarm_in_background()
     # Streamlit's own CLI entry; argv is exactly what `streamlit run`
     # would receive, so the v2.9 app runs unmodified.
@@ -393,7 +586,8 @@ class StartupTask:
     """
 
     def __init__(self, window, port: int, log_path: Path,
-                 closed: threading.Event, popen=None, wait=None):
+                 closed: threading.Event, popen=None, wait=None,
+                 prepare=None):
         self.window = window
         self.port = port
         self.log_path = log_path
@@ -402,10 +596,20 @@ class StartupTask:
         self.failed = False
         self._popen = popen or subprocess.Popen
         self._wait = wait or wait_for_health
+        # Optional pre-server step (font-cache seeding in main());
+        # returns a status line written to the server log.
+        self._prepare = prepare
 
     def run(self) -> None:
         try:
             with open(self.log_path, "ab") as log:
+                if self._prepare is not None:
+                    try:
+                        status = self._prepare()
+                    except Exception as exc:  # never block startup
+                        status = f"font cache: seeding skipped ({exc!r})"
+                    log.write(f"[colormatch] {status}\n".encode())
+                    log.flush()
                 self.proc = self._popen(
                     server_command(self.port),
                     cwd=str(resource_root()),
@@ -477,7 +681,8 @@ def main(argv: list[str] | None = None) -> int:
             background_color="#0e1117",
         )
         window.events.closed += lambda: closed.set()
-        task = StartupTask(window, port, log_path, closed)
+        task = StartupTask(window, port, log_path, closed,
+                           prepare=ensure_font_cache)
         thread = threading.Thread(target=task.run, name="cm-startup",
                                   daemon=True)
         thread.start()

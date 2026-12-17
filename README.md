@@ -136,7 +136,11 @@ steps when it finishes. (Prerequisites are the same as above:
 
 - On launch a ColorMatch splash screen appears immediately while the
   engine starts behind it (a few seconds), then the workspace opens
-  in the same window.
+  in the same window. The build bundles a pre-generated matplotlib
+  font cache (generated on your Mac during the build), so launches
+  do not rescan system fonts. If an older build left a bad cache
+  behind, delete `~/Library/Caches/ColorMatch/matplotlib` once and
+  relaunch — the app reseeds it automatically.
 - Quit with the red window button or `Cmd+Q`; the engine stops with it.
 - Your settings/presets/calibration stay in `~/.colormatch`, shared
   with the `./run.sh` version. Nothing is written inside the .app.
