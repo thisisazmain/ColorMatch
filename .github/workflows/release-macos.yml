@@ -1,0 +1,52 @@
+name: Release macOS DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v2.9.0)"
+        required: true
+        default: "v2.9.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-dmg:
+    runs-on: macos-14
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+      - name: Run tests
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pytest -q
+      - name: Build ColorMatch.app and DMG
+        run: bash macos/build_mac_app.sh
+      - name: Checksum
+        run: |
+          cd dist
+          shasum -a 256 ColorMatch.dmg > ColorMatch.dmg.sha256
+          cat ColorMatch.dmg.sha256
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          name: ColorMatch ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          body: |
+            Match your clip to a reference image and create a DaVinci Resolve grade automatically.
+
+            Free, local macOS app for Apple Silicon. Download ColorMatch.dmg below, drag to Applications, right-click Open first time.
+          files: |
+            dist/ColorMatch.dmg
+            dist/ColorMatch.dmg.sha256
