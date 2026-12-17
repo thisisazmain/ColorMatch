@@ -147,9 +147,11 @@ def test_spec_and_build_script_present():
 def test_macos_requirements_fully_pinned_compatible():
     req = (ROOT / "macos" / "requirements-macos.txt").read_text()
     for pin in ("numpy==2.2.6", "pyinstaller==6.14.2",
-                "opencv-python==4.11.0.86", "scikit-image==0.25.2",
-                "scipy==1.15.3", "streamlit==1.46.1"):
+                "opencv-python==4.11.0.86", "streamlit==1.46.1"):
         assert pin in req
+    # Unused by the app: not installed/bundled for the Mac build.
+    assert "scikit-image" not in req.split("numpy==")[-1]
+    assert "\nscipy==" not in req
     # The broken combination must never come back.
     assert "numpy==2.5" not in req and "pyinstaller==6.11" not in req
     for line in req.splitlines():
@@ -160,10 +162,17 @@ def test_macos_requirements_fully_pinned_compatible():
 
 def test_spec_collects_compiled_packages():
     spec_text = (ROOT / "macos" / "ColorMatch.spec").read_text()
-    for pkg in ('"numpy"', '"cv2"', '"skimage"', '"scipy"'):
+    for pkg in ('"numpy"', '"cv2"'):
         assert pkg in spec_text
     assert "collect_all" in spec_text
+    # The NumPy-core regression guard must stay.
     assert "numpy._core._exceptions" in spec_text
+    # Lean bundle: unused/heavy packages excluded, binaries stripped.
+    for excluded in ('"scipy"', '"skimage"', '"tkinter"', '"IPython"',
+                     '"pytest"'):
+        assert excluded in spec_text
+    assert "strip=True" in spec_text
+    assert "optimize=1" in spec_text
 
 
 def test_build_script_cleans_and_uses_pinned_only():
@@ -173,3 +182,122 @@ def test_build_script_cleans_and_uses_pinned_only():
     assert "-r requirements.txt" not in build
     assert "--clean" in build and "--noconfirm" in build
     assert "numpy/_core" in build  # bundle smoke check
+
+
+# ------------------------------------------------------- fast startup
+def test_splash_html_branded_with_spinner():
+    html = launcher.splash_html()
+    assert "ColorMatch" in html and ">CM<" in html
+    assert "spinner" in html and "@keyframes" in html
+    assert 'id="cm-status"' in html
+    assert "VERSION 2.9" in html
+    assert "http://" not in html and "https://" not in html  # offline
+
+
+def test_toolbar_hidden_and_env_tuned(tmp_path):
+    args = launcher.streamlit_args(8501, tmp_path / "app.py")
+    assert "--client.toolbarMode" in args
+    assert args[args.index("--client.toolbarMode") + 1] == "minimal"
+    env = launcher.server_env(base_env={"PATH": "/usr/bin"}, home=tmp_path)
+    assert env["STREAMLIT_CLIENT_TOOLBAR_MODE"] == "minimal"
+    assert env["MPLBACKEND"] == "Agg"
+    assert env["OMP_NUM_THREADS"] == "4"
+    assert env["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] == "false"
+
+
+def test_prewarm_imports_heavy_modules_and_never_raises():
+    seen = []
+
+    def importer(name):
+        seen.append(name)
+        if name == "cv2":
+            raise ImportError("boom")  # must be swallowed
+
+    elapsed = launcher.prewarm_imports(importer=importer)
+    assert elapsed >= 0
+    for name in ("numpy", "cv2", "PIL.Image", "matplotlib.pyplot",
+                 "colormatch.pipeline", "colormatch.scopes"):
+        assert name in seen
+    assert "skimage" not in seen and "scipy" not in seen
+
+
+class _FakeWindow:
+    def __init__(self):
+        self.loaded_url = None
+        self.loaded_html = None
+        self.js = []
+
+    def load_url(self, url):
+        self.loaded_url = url
+
+    def load_html(self, html):
+        self.loaded_html = html
+
+    def evaluate_js(self, code):
+        self.js.append(code)
+
+
+class _FakeProc:
+    def __init__(self, returncode=None):
+        self._rc = returncode
+
+    def poll(self):
+        return self._rc
+
+
+def _startup_task(tmp_path, window, closed, wait_result=True,
+                  proc=None):
+    import threading
+
+    return launcher.StartupTask(
+        window, 9123, tmp_path / "server.log", closed,
+        popen=lambda *a, **k: proc or _FakeProc(),
+        wait=lambda port, timeout=90.0, closed=None: wait_result)
+
+
+def test_startup_navigates_splash_to_app(tmp_path):
+    import threading
+
+    window, closed = _FakeWindow(), threading.Event()
+    task = _startup_task(tmp_path, window, closed)
+    task.run()
+    assert window.loaded_url == "http://127.0.0.1:9123/"
+    assert window.loaded_html is None
+    assert not task.failed
+    assert any("cm-status" in code for code in window.js)
+
+
+def test_startup_quit_during_load_never_navigates(tmp_path):
+    import threading
+
+    window, closed = _FakeWindow(), threading.Event()
+    closed.set()  # user quit while loading
+    task = _startup_task(tmp_path, window, closed, wait_result=False)
+    task.run()
+    assert window.loaded_url is None
+    assert window.loaded_html is None  # no error shown to a dead window
+    assert not task.failed
+
+
+def test_startup_failure_shows_error_splash(tmp_path):
+    import threading
+
+    window, closed = _FakeWindow(), threading.Event()
+    task = _startup_task(tmp_path, window, closed, wait_result=False,
+                         proc=_FakeProc(returncode=1))
+    task.run()
+    assert task.failed
+    assert window.loaded_url is None
+    assert "could not start" in window.loaded_html
+    assert "server.log" in window.loaded_html
+
+
+def test_wait_for_health_aborts_when_closed():
+    import threading
+
+    closed = threading.Event()
+    closed.set()
+    assert not launcher.wait_for_health(
+        8501, timeout=10, closed=closed,
+        opener=lambda url, timeout=1: (_ for _ in ()).throw(OSError()),
+        sleep=lambda s: None)

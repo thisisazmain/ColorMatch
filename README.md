@@ -134,6 +134,9 @@ steps when it finishes. (Prerequisites are the same as above:
 
 ### 3. Using / updating the app
 
+- On launch a ColorMatch splash screen appears immediately while the
+  engine starts behind it (a few seconds), then the workspace opens
+  in the same window.
 - Quit with the red window button or `Cmd+Q`; the engine stops with it.
 - Your settings/presets/calibration stay in `~/.colormatch`, shared
   with the `./run.sh` version. Nothing is written inside the .app.

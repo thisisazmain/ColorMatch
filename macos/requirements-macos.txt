@@ -4,12 +4,13 @@
 # which the then-pinned PyInstaller 6.11.1 bundled incompletely
 # ("No module named 'numpy._core._exceptions'" at launch).
 # This set is a known-compatible combination for Python 3.12 / arm64:
-# NumPy 2.2.x + PyInstaller 6.14 + matching OpenCV/scikit-image/SciPy.
+# NumPy 2.2.x + PyInstaller 6.14 + matching OpenCV.
+# scikit-image/SciPy are intentionally absent: neither app.py nor
+# colormatch/ imports them, so the Mac bundle does not carry them
+# (the web requirements.txt still lists scikit-image, unchanged).
 # Do not bump one line alone; bump and re-test the whole set.
 numpy==2.2.6
 opencv-python==4.11.0.86
-scikit-image==0.25.2
-scipy==1.15.3
 Pillow==11.2.1
 matplotlib==3.10.3
 streamlit==1.46.1

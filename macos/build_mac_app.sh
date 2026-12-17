@@ -65,7 +65,7 @@ echo "Installing pinned packages (internet needed)..."
 .venv-build/bin/python -m pip install --quiet \
   -r macos/requirements-macos.txt
 .venv-build/bin/python - <<'PYEOF'
-import numpy, numpy._core._exceptions, cv2, skimage, scipy, streamlit
+import numpy, numpy._core._exceptions, cv2, streamlit
 print("Pinned check OK: numpy", numpy.__version__)
 PYEOF
 

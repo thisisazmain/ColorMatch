@@ -30,10 +30,14 @@ hiddenimports = collect_submodules("colormatch")
 # Streamlit needs its static frontend + package metadata at runtime;
 # pywebview needs its Cocoa backend. collect_all grabs data, binaries
 # and hidden imports for both.
-# numpy/cv2/skimage/scipy ship compiled submodules PyInstaller's static
-# analysis can miss (numpy._core._exceptions was missing in the first
-# Mac build); collect_all forces every submodule/binary/data in.
-for package in ("streamlit", "webview", "numpy", "cv2", "skimage", "scipy"):
+# numpy/cv2 ship compiled submodules PyInstaller's static analysis
+# can miss (numpy._core._exceptions was missing in the first Mac
+# build); collect_all forces every submodule/binary/data in. Do NOT
+# trim these two -- that is the regression this guards against.
+# scikit-image/SciPy are not imported by app.py or colormatch/ (nor
+# by Streamlit), so they are neither collected nor installed for the
+# Mac build; excluding them keeps the bundle lean and fast to load.
+for package in ("streamlit", "webview", "numpy", "cv2"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     datas += pkg_datas
     binaries += pkg_binaries
@@ -41,8 +45,7 @@ for package in ("streamlit", "webview", "numpy", "cv2", "skimage", "scipy"):
 
 # Packages Streamlit (and friends) look up via importlib.metadata.
 for package in ("streamlit", "altair", "pydeck", "pyarrow", "pandas",
-                "numpy", "Pillow", "matplotlib", "scikit-image",
-                "opencv-python"):
+                "numpy", "Pillow", "matplotlib", "opencv-python"):
     try:
         datas += copy_metadata(package)
     except Exception:
@@ -67,10 +70,34 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "pytest"],
+    # Nothing here is imported by the app; keeping them out shrinks
+    # the bundle and the import graph the frozen app must load.
+    excludes=[
+        "tkinter", "_tkinter",
+        "pytest", "_pytest", "IPython", "ipykernel", "notebook",
+        "jupyter", "jupyter_client", "jupyter_core",
+        "scipy", "skimage",
+        "unittest", "doctest", "pydoc",
+        "setuptools", "pip", "wheel", "pkg_resources",
+        "matplotlib.tests", "numpy.tests", "PIL.tests",
+        "streamlit.testing",
+    ],
     noarchive=False,
-    optimize=0,
+    optimize=1,  # strip assert statements from bundled modules
 )
+
+# Drop test suites / caches / type stubs collect_all drags in; they
+# are never read at runtime. (numpy/_core is untouched by this.)
+def _keep(dest):
+    parts = dest.replace("\\", "/").split("/")
+    if any(p in ("tests", "test", "__pycache__", "sample_data")
+           for p in parts):
+        return False
+    return not dest.endswith((".pyi", ".pyc"))
+
+
+a.datas = [d for d in a.datas if _keep(d[0])]
+a.binaries = [b for b in a.binaries if _keep(b[0])]
 
 pyz = PYZ(a.pure)
 
@@ -82,7 +109,7 @@ exe = EXE(
     name="ColorMatch",
     debug=False,
     bootloader_ignore_signals=False,
-    strip=False,
+    strip=True,
     upx=False,
     console=False,  # GUI app: no Terminal window
     disable_windowed_traceback=False,
@@ -96,7 +123,7 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    strip=False,
+    strip=True,
     upx=False,
     upx_exclude=[],
     name="ColorMatch",
