@@ -10,7 +10,8 @@ seeds/validates matplotlib's font cache (see ensure_font_cache) so
 the >5s system-font scan never runs at launch. The server child also
 pre-warms the heavy imports (NumPy/OpenCV/matplotlib/...) in a
 background thread so the first script run is fast. Closing the
-window (even during loading) kills the server cleanly.
+window (even during loading), Cmd+Q, or Settings > Quit
+kills the server cleanly and exits (no Dock dot, no orphan).
 
 Frozen (PyInstaller .app) behaviour:
   * Resources (app.py, colormatch/) are read from sys._MEIPASS inside
@@ -33,6 +34,7 @@ No autosave is added here; this is packaging only.
 
 from __future__ import annotations
 
+import atexit
 import html as _html
 import importlib
 import json
@@ -46,6 +48,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import webbrowser
 from pathlib import Path
 
 APP_NAME = "ColorMatch"
@@ -64,6 +67,10 @@ EXTRA_PATH_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 # fallback when no seed metadata is present (dev runs).
 FONTLIST_VERSION = 390
 FONT_SEED_META = "fontlist-seed.meta.json"
+APP_VERSION = "2.9"
+RELEASES_URL = "https://github.com/thisisazmain/ColorMatch/releases"
+REPO_URL = "https://github.com/thisisazmain/ColorMatch"
+ISSUES_URL = REPO_URL + "/issues/new"
 
 
 # ---------------------------------------------------------------- paths
@@ -439,6 +446,8 @@ BUNDLE_CHECK_MODULES = (
     "PIL.Image",
     "streamlit",
     "streamlit.web.cli",
+    "webview",
+    "webview.menu",
     "colormatch",
 ) + tuple(m for m in PREWARM_MODULES if m.startswith("colormatch."))
 
@@ -485,7 +494,9 @@ def run_bundle_check(importer=None, root: Path | None = None,
         emit(f"Bundle check FAILED: font cache seed at {seed_path}")
     emit(f"Bundle check: {ensure_font_cache(home=home, root=root)}")
 
-    for name in BUNDLE_CHECK_MODULES:
+    modules = BUNDLE_CHECK_MODULES + (
+        ("AppKit", "Foundation") if sys.platform == "darwin" else ())
+    for name in modules:
         try:
             importer(name)
         except Exception as exc:
@@ -497,7 +508,7 @@ def run_bundle_check(importer=None, root: Path | None = None,
     if failures:
         emit("Bundle check FAILED: " + "; ".join(failures))
         return 1
-    emit(f"Bundle check OK: imports ({len(BUNDLE_CHECK_MODULES)} "
+    emit(f"Bundle check OK: imports ({len(modules)} "
          "modules) + font cache seed")
     return 0
 
@@ -708,6 +719,13 @@ class StartupTask:
             self._show_error("The ColorMatch engine could not be started.")
             return
         if self.closed.is_set():
+            # Quit landed while the server was being created (after
+            # cleanup already looked): don't orphan the child.
+            if self.proc is not None:
+                try:
+                    stop_server(self.proc)
+                except Exception:
+                    pass
             return
         set_splash_status(self.window, "Loading workspace…")
         if self._wait(self.port, timeout=90.0, closed=self.closed):
@@ -735,6 +753,578 @@ class StartupTask:
             pass
 
 
+
+# ------------------------------------------------- menu / settings / quit
+# Why this is hand-built with AppKit instead of webview.start(menu=...):
+# pywebview 5.3.2 (pinned) clears the main menu in BrowserView.first_show
+# and installs only its default app menu + View menu, wiping any custom
+# menu passed to start(); its MenuAction also has no key equivalents.
+# And its quit paths leak the server child: Cmd+Q in the WKWebView only
+# calls NSApp.stop_ (run loop stops, process/Dock dot stay), while the
+# default menu Quit calls NSApp.terminate_ which exits the process
+# without running main()'s finally, orphaning the Streamlit child
+# (own session/group). So after the window is shown we install a real
+# native menu (with Cmd+, / Cmd+Q / Cmd+R) whose Quit runs our cleanup
+# first: stop the server process group, release the lock, destroy the
+# windows, then exit. atexit cleanup covers terminate_ as a backstop.
+
+# (menu title, [(item title, action, key equivalent, modifiers), ...])
+# action: controller method name, "separator", or "native:<selector>".
+# modifiers: subset of "cmd", "opt", "ctrl", "shift" (cmd is default
+# for a non-empty key unless modifiers are given explicitly).
+MENU_SPEC = (
+    (APP_NAME, (
+        (f"About {APP_NAME}", "native:orderFrontStandardAboutPanel:", "", ""),
+        ("", "separator", "", ""),
+        ("Settings…", "open_settings", ",", "cmd"),
+        ("Check for Updates…", "check_updates", "", ""),
+        ("", "separator", "", ""),
+        (f"Hide {APP_NAME}", "native:hide:", "h", "cmd"),
+        ("Hide Others", "native:hideOtherApplications:", "h", "opt+cmd"),
+        ("Show All", "native:unhideAllApplications:", "", ""),
+        ("", "separator", "", ""),
+        (f"Quit {APP_NAME}", "quit", "q", "cmd"),
+    )),
+    ("File", (
+        ("New Session", "new_session", "n", "cmd"),
+        ("Reload", "reload", "r", "cmd"),
+        ("", "separator", "", ""),
+        ("Open Logs Folder", "open_logs", "", ""),
+        ("Open Cache Folder", "open_cache", "", ""),
+        ("", "separator", "", ""),
+        ("Close Window", "close_window", "w", "cmd"),
+    )),
+    ("Edit", (
+        # Native responder-chain selectors: WKWebView/text fields
+        # handle these exactly like in a browser.
+        ("Undo", "native:undo:", "z", "cmd"),
+        ("Redo", "native:redo:", "z", "shift+cmd"),
+        ("", "separator", "", ""),
+        ("Cut", "native:cut:", "x", "cmd"),
+        ("Copy", "native:copy:", "c", "cmd"),
+        ("Paste", "native:paste:", "v", "cmd"),
+        ("Select All", "native:selectAll:", "a", "cmd"),
+    )),
+    ("View", (
+        ("Reload", "reload", "r", "cmd"),
+        ("", "separator", "", ""),
+        ("Actual Size", "zoom_reset", "0", "cmd"),
+        ("Zoom In", "zoom_in", "=", "cmd"),
+        ("Zoom Out", "zoom_out", "-", "cmd"),
+        ("", "separator", "", ""),
+        ("Enter Full Screen", "native:toggleFullScreen:", "f", "ctrl+cmd"),
+    )),
+    ("Window", (
+        ("Minimize", "native:performMiniaturize:", "m", "cmd"),
+        ("Zoom", "native:performZoom:", "", ""),
+        ("", "separator", "", ""),
+        ("Settings…", "open_settings", ",", "cmd"),
+        ("", "separator", "", ""),
+        ("Bring All to Front", "native:arrangeInFront:", "", ""),
+    )),
+    ("Help", (
+        (f"{APP_NAME} Help", "open_help", "", ""),
+        ("Report an Issue…", "report_issue", "", ""),
+        ("", "separator", "", ""),
+        ("Open Logs Folder", "open_logs", "", ""),
+        ("Check for Updates…", "check_updates", "", ""),
+        ("GitHub Releases", "check_updates", "", ""),
+    )),
+)
+
+
+def settings_html(port: int, status: str) -> str:
+    """Settings window page (local, offline, dark like the app)."""
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+  html,body{{margin:0;background:#14161a;color:#e8eaed;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
+  .wrap{{padding:26px 28px;display:flex;flex-direction:column;gap:16px}}
+  .head{{display:flex;align-items:center;gap:14px}}
+  .mark{{width:52px;height:52px;border-radius:13px;display:flex;
+    align-items:center;justify-content:center;font-size:21px;font-weight:700;
+    color:#1a1206;background:linear-gradient(145deg,#f5c15c,#d98a1f)}}
+  h1{{margin:0;font-size:21px}} .sub{{margin:2px 0 0;color:#9aa3af;font-size:13px}}
+  .card{{background:#1c1f25;border:1px solid #2b3038;border-radius:12px;
+    padding:14px 16px;font-size:13.5px;line-height:1.55}}
+  .row{{display:flex;justify-content:space-between;gap:12px}}
+  .muted{{color:#9aa3af}} .ok{{color:#7dd87d;font-weight:600}}
+  button{{appearance:none;border:1px solid #343a44;background:#23272f;
+    color:#e8eaed;border-radius:9px;padding:9px 14px;font-size:13.5px;
+    cursor:pointer;text-align:left;width:100%}}
+  button:hover{{background:#2a2f38}}
+  .grid{{display:grid;grid-template-columns:1fr 1fr;gap:10px}}
+  .quit{{background:#5a1d1d;border-color:#8a2f2f;color:#ffd7d7;
+    font-weight:650;text-align:center;padding:11px}}
+  .quit:hover{{background:#6e2424}}
+  #msg{{color:#9aa3af;font-size:12.5px;min-height:16px}}
+</style></head><body><div class="wrap">
+  <div class="head"><div class="mark">CM</div><div>
+    <h1>{APP_NAME} Settings</h1>
+    <p class="sub">Version {APP_VERSION} · Local · Private — your
+    images never leave this Mac.</p></div></div>
+  <div class="card">
+    <div class="row"><span class="muted">Engine</span>
+      <span id="status" class="ok">{_html.escape(status)}</span></div>
+    <div class="row"><span class="muted">Local address</span>
+      <span id="addr">127.0.0.1:{port}</span></div>
+  </div>
+  <div class="grid">
+    <button onclick="act('restart_engine')">Restart Engine</button>
+    <button onclick="act('check_updates')">Check for Updates</button>
+    <button onclick="act('open_logs')">Open Logs Folder</button>
+    <button onclick="act('open_cache')">Open Cache Folder</button>
+  </div>
+  <button class="quit" onclick="act('quit_app')">Quit {APP_NAME} Completely</button>
+  <div id="msg"></div>
+</div><script>
+  async function act(name) {{
+    const msg = document.getElementById('msg');
+    msg.textContent = 'Working…';
+    try {{
+      const r = await window.pywebview.api[name]();
+      msg.textContent = (r && r.message) || 'Done.';
+      if (r && r.status) document.getElementById('status').textContent = r.status;
+      if (r && r.port) document.getElementById('addr').textContent =
+        '127.0.0.1:' + r.port;
+    }} catch (e) {{ msg.textContent = 'Something went wrong: ' + e; }}
+  }}
+  setInterval(async () => {{
+    try {{
+      const r = await window.pywebview.api.get_status();
+      document.getElementById('status').textContent = r.status;
+      document.getElementById('addr').textContent = '127.0.0.1:' + r.port;
+    }} catch (e) {{}}
+  }}, 2000);
+</script></body></html>"""
+
+
+# Mac-app-only polish injected into the Streamlit page (web version
+# untouched): the file-uploader title/limit text and Browse button
+# render small, wrapped and stacked in WKWebView. A stylesheet in
+# <head> survives Streamlit reruns (they patch the DOM, not the head);
+# a MutationObserver re-adds it if anything ever removes it.
+UPLOADER_CSS = """
+[data-testid="stFileUploaderDropzone"]{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  align-items:center;gap:14px;padding:16px 18px}
+[data-testid="stFileUploaderDropzoneInstructions"]{
+  flex:1 1 auto;min-width:0;align-items:center}
+[data-testid="stFileUploaderDropzoneInstructions"] > div{
+  min-width:0}
+[data-testid="stFileUploaderDropzoneInstructions"] span{
+  font-size:16px;font-weight:550;line-height:1.35;color:#e8eaed}
+[data-testid="stFileUploaderDropzoneInstructions"] small{
+  display:block;font-size:12px;line-height:1.4;color:#9aa3af;
+  margin-top:3px;white-space:normal}
+[data-testid="stFileUploaderDropzone"] button{
+  white-space:nowrap;width:auto;min-width:max-content;flex:0 0 auto;
+  padding:8px 18px;font-size:14px;line-height:1.2}
+[data-testid="stFileUploaderDropzone"] button *{
+  white-space:nowrap}
+[data-testid="stFileUploaderDropzone"] svg{
+  flex:0 0 auto;align-self:center}
+"""
+
+
+def uploader_css_script() -> str:
+    """JS that installs UPLOADER_CSS once and keeps it installed."""
+    return (
+        "(function(){var ID='cm-mac-uploader-css';"
+        "function install(){if(document.getElementById(ID))return;"
+        "var s=document.createElement('style');s.id=ID;"
+        f"s.textContent={json.dumps(UPLOADER_CSS)};"
+        "(document.head||document.documentElement).appendChild(s);}"
+        "install();"
+        "if(window.__cmCssObserver)return;"
+        "window.__cmCssObserver=new MutationObserver(install);"
+        "window.__cmCssObserver.observe(document.documentElement,"
+        "{childList:true,subtree:true});})();"
+    )
+
+
+def inject_uploader_css(window) -> None:
+    """Best-effort CSS injection on page load/reload; never raises."""
+    try:
+        window.evaluate_js(uploader_css_script())
+    except Exception:
+        pass
+
+
+class SettingsApi:
+    """JS bridge for the Settings window (window.pywebview.api)."""
+
+    def __init__(self, controller: "AppController"):
+        self._controller = controller
+
+    def get_status(self) -> dict:
+        return self._controller.status()
+
+    def restart_engine(self) -> dict:
+        return self._controller.restart_engine()
+
+    def open_logs(self) -> dict:
+        return self._controller.open_logs()
+
+    def open_cache(self) -> dict:
+        return self._controller.open_cache()
+
+    def check_updates(self) -> dict:
+        return self._controller.check_updates()
+
+    def quit_app(self) -> dict:
+        self._controller.quit()
+        return {"message": f"Quitting {APP_NAME}…"}
+
+
+class AppController:
+    """Owns the windows, engine child, lock, menu actions and quit.
+
+    Every quit path (menu Quit / Cmd+Q, Settings Quit button, main
+    window red close button, SIGTERM) funnels into quit(), which is
+    idempotent: stop the Streamlit process group (SIGTERM, then
+    SIGKILL), release the single-instance lock, destroy both windows
+    so the GUI loop returns and the process exits — Dock dot gone,
+    no orphan server. A watchdog force-exits if window teardown
+    hangs, but only after the server is already stopped.
+    """
+
+    def __init__(self, dirs: dict, lock: SingleInstance,
+                 webview_module=None, opener=None, stopper=None,
+                 exit_fn=None):
+        self.dirs = dirs
+        self.lock = lock
+        self.log_path = dirs["logs"] / "server.log"
+        self.closed = threading.Event()
+        self.window = None
+        self.settings_window = None
+        self.task: StartupTask | None = None
+        self.port = 0
+        self.zoom = 1.0
+        self._webview = webview_module
+        self._opener = opener or self._open_path
+        self._stopper = stopper or stop_server
+        self._exit = exit_fn or os._exit
+        self._quit_lock = threading.Lock()
+        self._quitting = False
+        self._cleaned = False
+        self._menu_target = None  # retained AppKit target (no GC)
+        self._menu_actions: dict[int, object] = {}
+
+    # ---------------------------------------------------------- status
+    def engine_status(self) -> str:
+        if self._quitting:
+            return "Stopping…"
+        proc = self.task.proc if self.task else None
+        if proc is not None and proc.poll() is None:
+            return "Running"
+        if self.task is not None and not self.task.failed \
+                and not self.closed.is_set():
+            return "Starting…"
+        return "Stopped"
+
+    def status(self) -> dict:
+        return {"status": self.engine_status(), "port": self.port,
+                "version": APP_VERSION}
+
+    # ---------------------------------------------------------- engine
+    def start_engine(self, prepare=None) -> threading.Thread:
+        self.port = find_free_port()
+        self.task = StartupTask(self.window, self.port, self.log_path,
+                                self.closed, prepare=prepare)
+        thread = threading.Thread(target=self.task.run,
+                                  name="cm-startup", daemon=True)
+        thread.start()
+        return thread
+
+    def restart_engine(self) -> dict:
+        if self._quitting:
+            return {"message": "ColorMatch is quitting.",
+                    **self.status()}
+        threading.Thread(target=self._restart_engine,
+                         name="cm-restart", daemon=True).start()
+        return {"message": "Restarting engine…", "status": "Starting…",
+                "port": self.port}
+
+    def _restart_engine(self) -> None:
+        old = self.task
+        if old is not None and old.proc is not None:
+            self._stopper(old.proc)
+        if self._quitting or self.closed.is_set():
+            return
+        try:
+            self.window.load_html(splash_html())
+        except Exception:
+            pass
+        self.start_engine(prepare=ensure_font_cache)
+
+    # ---------------------------------------------------------- actions
+    @staticmethod
+    def _open_path(path) -> None:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            webbrowser.open(Path(path).as_uri())
+
+    def open_logs(self) -> dict:
+        self._opener(self.dirs["logs"])
+        return {"message": "Opened Logs folder.", **self.status()}
+
+    def open_cache(self) -> dict:
+        self._opener(self.dirs["cache"])
+        return {"message": "Opened Cache folder.", **self.status()}
+
+    def check_updates(self) -> dict:
+        webbrowser.open(RELEASES_URL)
+        return {"message": "Opened GitHub Releases in your browser.",
+                **self.status()}
+
+    def open_help(self) -> dict:
+        webbrowser.open(REPO_URL)
+        return {"message": "Opened ColorMatch help on GitHub.",
+                **self.status()}
+
+    def report_issue(self) -> dict:
+        webbrowser.open(ISSUES_URL)
+        return {"message": "Opened GitHub issue form.", **self.status()}
+
+    def new_session(self) -> dict:
+        """Fresh session: restart the engine, back to a clean start.
+
+        (No autosave exists to clear; the grade lives in the page,
+        so a fresh engine + splash is a genuinely clean session.)
+        """
+        return self.restart_engine()
+
+    def close_window(self) -> None:
+        """Cmd+W: close Settings if it is key, else quit via main."""
+        if self.settings_window is not None \
+                and self._key_window_title() == f"{APP_NAME} Settings":
+            try:
+                self.settings_window.destroy()
+            except Exception:
+                pass
+            self.settings_window = None
+            return
+        self.quit()
+
+    @staticmethod
+    def _key_window_title() -> str:
+        try:
+            import AppKit
+
+            window = AppKit.NSApplication.sharedApplication().keyWindow()
+            return str(window.title()) if window is not None else ""
+        except Exception:
+            return ""
+
+    def reload(self) -> None:
+        if self.window is None or self._quitting:
+            return
+        try:
+            if self.engine_status() == "Running":
+                self.window.load_url(app_url(self.port))
+            # During splash/startup there is nothing to reload yet.
+        except Exception:
+            pass
+
+    def _apply_zoom(self) -> None:
+        if self.window is None:
+            return
+        try:
+            self.window.evaluate_js(
+                f"document.body.style.zoom={self.zoom!r}")
+        except Exception:
+            pass
+
+    def zoom_in(self) -> None:
+        self.zoom = min(2.0, round(self.zoom + 0.1, 2))
+        self._apply_zoom()
+
+    def zoom_out(self) -> None:
+        self.zoom = max(0.5, round(self.zoom - 0.1, 2))
+        self._apply_zoom()
+
+    def zoom_reset(self) -> None:
+        self.zoom = 1.0
+        self._apply_zoom()
+
+    def open_settings(self) -> None:
+        """Open (or focus) the Settings window.
+
+        Must run off the main thread: pywebview only creates a child
+        window immediately when create_window is called from a
+        non-main thread during the GUI loop. Menu actions and the JS
+        bridge already run on worker threads.
+        """
+        if self._quitting or self._webview is None:
+            return
+        if self.settings_window is not None:
+            try:
+                self.settings_window.show()
+                return
+            except Exception:
+                self.settings_window = None
+        window = self._webview.create_window(
+            f"{APP_NAME} Settings",
+            html=settings_html(self.port, self.engine_status()),
+            js_api=SettingsApi(self),
+            width=480, height=520, min_size=(420, 460),
+            resizable=False, background_color="#14161a",
+        )
+        self.settings_window = window
+
+        def _forget():
+            if self.settings_window is window:
+                self.settings_window = None
+
+        try:
+            window.events.closed += _forget
+        except Exception:
+            pass
+
+    # ---------------------------------------------------------- quit
+    def cleanup(self) -> None:
+        """Stop server + release lock. Idempotent; safe from atexit."""
+        with self._quit_lock:
+            if self._cleaned:
+                return
+            self._cleaned = True
+        self.closed.set()
+        if self.task is not None and self.task.proc is not None:
+            try:
+                self._stopper(self.task.proc)
+            except Exception:
+                pass
+        try:
+            self.lock.release()
+        except Exception:
+            pass
+
+    def quit(self) -> None:
+        with self._quit_lock:
+            if self._quitting:
+                return
+            self._quitting = True
+        threading.Thread(target=self._quit_sequence,
+                         name="cm-quit", daemon=True).start()
+
+    def _quit_sequence(self) -> None:
+        self.cleanup()  # server group dead + lock released first
+        for window in (self.settings_window, self.window):
+            if window is not None:
+                try:
+                    window.destroy()
+                except Exception:
+                    pass
+        # Destroying the last window stops the GUI loop and main()
+        # returns, exiting normally. If teardown hangs (pywebview
+        # Cmd+Q stop_ quirk), force-exit: cleanup is already done,
+        # so nothing is orphaned.
+        threading.Timer(3.0, lambda: self._exit(0)).start()
+
+    def on_main_closed(self) -> None:
+        """Red close button on the main window quits the whole app."""
+        self.closed.set()
+        self.quit()
+
+
+def install_native_menu(controller: AppController, appkit=None,
+                        foundation=None) -> bool:
+    """Install the MENU_SPEC menu bar via AppKit. Returns success.
+
+    Called after the main window is shown (pywebview installs its
+    default menu during first_show, so earlier would be wiped).
+    Actions dispatch on a worker thread, like pywebview's own menu.
+    """
+    try:
+        if appkit is None:
+            import AppKit as appkit
+        if foundation is None:
+            import Foundation as foundation
+    except Exception:
+        return False
+    try:
+        modifiers = {
+            "cmd": appkit.NSCommandKeyMask,
+            "opt": appkit.NSAlternateKeyMask,
+            "ctrl": appkit.NSControlKeyMask,
+            "shift": appkit.NSShiftKeyMask,
+        }
+
+        class _MenuTarget(appkit.NSObject):
+            def menuAction_(self, sender):
+                action = controller._menu_actions.get(sender.tag())
+                if action is not None:
+                    threading.Thread(target=action,
+                                     name="cm-menu", daemon=True).start()
+
+        target = _MenuTarget.alloc().init()
+        controller._menu_target = target  # retain for app lifetime
+        controller._menu_actions = {}
+        tag = 0
+
+        main_menu = appkit.NSMenu.alloc().init()
+        for menu_title, items in MENU_SPEC:
+            menu = appkit.NSMenu.alloc().init()
+            menu.setTitle_(menu_title)
+            menu_item = appkit.NSMenuItem.alloc().init()
+            menu_item.setTitle_(menu_title)
+            menu_item.setSubmenu_(menu)
+            main_menu.addItem_(menu_item)
+            for title, action, key, mods in items:
+                if action == "separator":
+                    menu.addItem_(appkit.NSMenuItem.separatorItem())
+                    continue
+                item = menu.addItemWithTitle_action_keyEquivalent_(
+                    title, "menuAction:", key)
+                if key:
+                    mask = 0
+                    for mod in (mods or "cmd").split("+"):
+                        mask |= modifiers[mod]
+                    item.setKeyEquivalentModifierMask_(mask)
+                if action.startswith("native:"):
+                    item.setAction_(action.split(":", 1)[1])
+                    item.setTarget_(None)  # responder chain / NSApp
+                else:
+                    tag += 1
+                    item.setTag_(tag)
+                    item.setTarget_(target)
+                    controller._menu_actions[tag] = getattr(
+                        controller, action)
+        app = appkit.NSApplication.sharedApplication()
+        app.setMainMenu_(main_menu)
+        # Help menu search field, like a normal Mac app.
+        try:
+            help_menu = main_menu.itemAtIndex_(
+                len(MENU_SPEC) - 1).submenu()
+            app.setHelpMenu_(help_menu)
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+def _install_menu_when_shown(controller: AppController) -> None:
+    """Wait for first_show (default menu installed), then replace it."""
+    def _run():
+        try:
+            controller.window.events.shown.wait(30)
+        except Exception:
+            pass
+        # Menu must be built on the main thread.
+        try:
+            from PyObjCTools import AppHelper
+
+            AppHelper.callAfter(install_native_menu, controller)
+        except Exception:
+            install_native_menu(controller)
+
+    threading.Thread(target=_run, name="cm-menu-install",
+                     daemon=True).start()
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == [SERVER_FLAG]:
@@ -748,14 +1338,19 @@ def main(argv: list[str] | None = None) -> int:
         # Another ColorMatch window is already open; do nothing.
         return 0
 
-    log_path = dirs["logs"] / "server.log"
-    closed = threading.Event()
-    task: StartupTask | None = None
-    thread: threading.Thread | None = None
-    try:
-        import webview  # pywebview; lazy so unit tests need no GUI deps
+    import webview  # pywebview; lazy so unit tests need no GUI deps
 
-        port = find_free_port()
+    controller = AppController(dirs, lock, webview_module=webview)
+    # Backstop: if NSApp.terminate_ ever exits the process directly
+    # (default menu Quit / Dock Quit), atexit still stops the server
+    # group instead of orphaning it.
+    atexit.register(controller.cleanup)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, lambda *_: controller.quit())
+        except (ValueError, OSError):
+            pass
+    try:
         # Splash first: the window is on screen in well under a
         # second, while the engine boots behind it.
         window = webview.create_window(
@@ -766,23 +1361,18 @@ def main(argv: list[str] | None = None) -> int:
             min_size=(1024, 700),
             background_color="#0e1117",
         )
-        window.events.closed += lambda: closed.set()
-        task = StartupTask(window, port, log_path, closed,
-                           prepare=ensure_font_cache)
-        thread = threading.Thread(target=task.run, name="cm-startup",
-                                  daemon=True)
-        thread.start()
-        webview.start(gui="cocoa")  # WKWebView; returns when window closes
-        closed.set()
-        return 1 if task.failed else 0
+        controller.window = window
+        # Red close button = quit completely (server included).
+        window.events.closed += controller.on_main_closed
+        # Mac-only uploader typography polish, on load and reload.
+        window.events.loaded += lambda: inject_uploader_css(window)
+        thread = controller.start_engine(prepare=ensure_font_cache)
+        _install_menu_when_shown(controller)
+        webview.start(gui="cocoa")  # WKWebView; returns when windows close
+        return 1 if controller.task is not None \
+            and controller.task.failed else 0
     finally:
-        closed.set()
-        if thread is not None:
-            thread.join(timeout=2.0)
-        if task is not None and task.proc is not None:
-            stop_server(task.proc)
-        lock.release()
-
+        controller.cleanup()
 
 if __name__ == "__main__":
     raise SystemExit(main())

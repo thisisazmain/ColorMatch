@@ -542,3 +542,435 @@ def test_build_runs_bundle_check_before_dmg():
     # Signed app is checked, and the DMG is only made after it passes.
     assert build.index("codesign --verify") < build.index(check)
     assert build.index(check) < build.index("hdiutil create")
+
+
+# ------------------------------------------- menu / settings / quit
+class _FakeLock:
+    def __init__(self):
+        self.released = 0
+
+    def release(self):
+        self.released += 1
+
+
+class _FakeEvent:
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, fn):
+        self.handlers.append(fn)
+        return self
+
+
+class _FakeAppWindow(_FakeWindow):
+    def __init__(self):
+        super().__init__()
+        self.destroyed = 0
+        self.shown_count = 0
+        self.events = type("E", (), {"closed": _FakeEvent()})()
+
+    def destroy(self):
+        self.destroyed += 1
+
+    def show(self):
+        self.shown_count += 1
+
+
+def _controller(tmp_path, **kw):
+    dirs = launcher.ensure_writable_dirs(home=tmp_path)
+    lock = _FakeLock()
+    stopped = []
+    controller = launcher.AppController(
+        dirs, lock, stopper=lambda proc: stopped.append(proc), **kw)
+    controller.window = _FakeAppWindow()
+    return controller, lock, stopped
+
+
+def test_menu_spec_has_settings_quit_reload_shortcuts():
+    menus = {title: items for title, items in launcher.MENU_SPEC}
+    app_items = {t: (a, k) for t, a, k, m in menus["ColorMatch"]}
+    assert app_items["About ColorMatch"][0].startswith("native:")
+    assert app_items["Settings…"] == ("open_settings", ",")
+    assert app_items["Quit ColorMatch"] == ("quit", "q")
+    view = {t: (a, k) for t, a, k, m in menus["View"]}
+    assert view["Reload"] == ("reload", "r")
+    assert view["Actual Size"] == ("zoom_reset", "0")
+    assert "Zoom In" in view and "Zoom Out" in view
+    help_titles = [t for t, a, k, m in menus["Help"]]
+    assert "Open Logs Folder" in help_titles
+    assert "GitHub Releases" in help_titles
+
+
+def test_settings_html_version_status_and_quit_button():
+    html = launcher.settings_html(9123, "Running")
+    assert "Version 2.9" in html
+    assert "Running" in html and "127.0.0.1:9123" in html
+    for fn in ("restart_engine", "open_logs", "open_cache",
+               "check_updates", "quit_app", "get_status"):
+        assert fn in html
+    assert "Quit ColorMatch Completely" in html
+    assert "http://" not in html and "https://" not in html
+
+
+def test_quit_stops_server_destroys_windows_releases_lock(
+        tmp_path, monkeypatch):
+    timers = []
+
+    class _Timer:
+        def __init__(self, delay, fn):
+            timers.append((delay, fn))
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(launcher.threading, "Timer", _Timer)
+    controller, lock, stopped = _controller(tmp_path)
+    proc = _FakeProc()
+    controller.task = type("T", (), {"proc": proc, "failed": False})()
+    controller.settings_window = _FakeAppWindow()
+    controller._quit_sequence()
+    assert stopped == [proc]
+    assert lock.released == 1
+    assert controller.window.destroyed == 1
+    assert controller.settings_window.destroyed == 1
+    assert controller.closed.is_set()
+    assert timers and timers[0][0] == 3.0  # watchdog after cleanup
+    # Idempotent: second cleanup/quit does not re-stop or re-release.
+    controller.cleanup()
+    assert stopped == [proc] and lock.released == 1
+
+
+def test_main_close_button_quits_and_settings_close_does_not(tmp_path):
+    controller, lock, stopped = _controller(tmp_path)
+    quit_calls = []
+    controller.quit = lambda: quit_calls.append(1)
+    controller.on_main_closed()
+    assert quit_calls == [1] and controller.closed.is_set()
+
+
+def test_settings_api_bridge(tmp_path, monkeypatch):
+    opened = []
+    controller, lock, stopped = _controller(
+        tmp_path, opener=lambda path: opened.append(str(path)))
+    controller.port = 9123
+    proc = _FakeProc()
+    controller.task = type("T", (), {"proc": proc, "failed": False})()
+    api = launcher.SettingsApi(controller)
+    assert api.get_status() == {"status": "Running", "port": 9123,
+                                "version": "2.9"}
+    assert "Logs" in api.open_logs()["message"]
+    assert "Cache" in api.open_cache()["message"]
+    assert any(p.endswith("Logs/ColorMatch") for p in opened)
+    assert any(p.endswith("Caches/ColorMatch") for p in opened)
+    monkeypatch.setattr(launcher.webbrowser, "open",
+                        lambda url: opened.append(url))
+    api.check_updates()
+    assert launcher.RELEASES_URL in opened
+    quit_calls = []
+    controller.quit = lambda: quit_calls.append(1)
+    assert "Quitting" in api.quit_app()["message"]
+    assert quit_calls == [1]
+
+
+def test_open_settings_creates_then_focuses(tmp_path):
+    created = []
+
+    class _Webview:
+        @staticmethod
+        def create_window(title, **kw):
+            created.append((title, kw))
+            return _FakeAppWindow()
+
+    controller, lock, stopped = _controller(
+        tmp_path, webview_module=_Webview)
+    controller.port = 9123
+    controller.open_settings()
+    assert created[0][0] == "ColorMatch Settings"
+    assert isinstance(created[0][1]["js_api"], launcher.SettingsApi)
+    assert "Version 2.9" in created[0][1]["html"]
+    first = controller.settings_window
+    controller.open_settings()  # second time: focus, no new window
+    assert len(created) == 1 and first.shown_count == 1
+    # Closing Settings forgets it (next open creates fresh), no quit.
+    for handler in first.events.closed.handlers:
+        handler()
+    assert controller.settings_window is None
+    assert not controller.closed.is_set()
+
+
+def test_restart_engine_stops_old_and_starts_new(tmp_path):
+    controller, lock, stopped = _controller(tmp_path)
+    proc = _FakeProc()
+    controller.task = type("T", (), {"proc": proc, "failed": False})()
+    started = []
+    controller.start_engine = lambda prepare=None: started.append(prepare)
+    controller._restart_engine()
+    assert stopped == [proc]
+    assert started == [launcher.ensure_font_cache]
+    assert "Starting engine" in controller.window.loaded_html
+
+
+def test_reload_and_zoom(tmp_path):
+    controller, lock, stopped = _controller(tmp_path)
+    controller.port = 9123
+    proc = _FakeProc()
+    controller.task = type("T", (), {"proc": proc, "failed": False})()
+    controller.reload()
+    assert controller.window.loaded_url == "http://127.0.0.1:9123/"
+    controller.zoom_in()
+    controller.zoom_in()
+    assert controller.zoom == 1.2
+    assert "zoom=1.2" in controller.window.js[-1]
+    controller.zoom_reset()
+    assert controller.zoom == 1.0
+    controller.zoom_out()
+    assert controller.zoom == 0.9
+
+
+def test_startup_quit_during_create_stops_child(tmp_path, monkeypatch):
+    import threading
+
+    stopped = []
+    monkeypatch.setattr(launcher, "stop_server",
+                        lambda proc: stopped.append(proc))
+    window, closed = _FakeWindow(), threading.Event()
+    closed.set()
+    proc = _FakeProc()
+    task = _startup_task(tmp_path, window, closed, proc=proc)
+    task.run()
+    assert stopped == [proc]  # created after cleanup: not orphaned
+    assert window.loaded_url is None
+
+
+class _FakeMenuItem:
+    def __init__(self):
+        self.title = None
+        self._submenu = None
+        self.action = None
+        self.key = None
+        self.mask = None
+        self.tag_value = 0
+        self.target = "unset"
+
+    @classmethod
+    def alloc(cls):
+        return cls()
+
+    def init(self):
+        return self
+
+    @classmethod
+    def separatorItem(cls):
+        item = cls()
+        item.title = "—"
+        return item
+
+    def setTitle_(self, title):
+        self.title = title
+
+    def setSubmenu_(self, menu):
+        self._submenu = menu
+
+    def submenu(self):
+        return self._submenu
+
+    def setAction_(self, action):
+        self.action = action
+
+    def setKeyEquivalentModifierMask_(self, mask):
+        self.mask = mask
+
+    def setTag_(self, tag):
+        self.tag_value = tag
+
+    def tag(self):
+        return self.tag_value
+
+    def setTarget_(self, target):
+        self.target = target
+
+
+class _FakeMenu:
+    def __init__(self):
+        self.title = None
+        self.items = []
+
+    @classmethod
+    def alloc(cls):
+        return cls()
+
+    def init(self):
+        return self
+
+    def setTitle_(self, title):
+        self.title = title
+
+    def addItem_(self, item):
+        self.items.append(item)
+
+    def addItemWithTitle_action_keyEquivalent_(self, title, action, key):
+        item = _FakeMenuItem()
+        item.title, item.action, item.key = title, action, key
+        self.items.append(item)
+        return item
+
+    def itemAtIndex_(self, index):
+        return self.items[index]
+
+
+def test_install_native_menu_builds_spec_with_shortcuts(tmp_path):
+    class _NSObject:
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def init(self):
+            return self
+
+    class _App:
+        main_menu = None
+        help_menu = None
+
+        @classmethod
+        def sharedApplication(cls):
+            return cls
+
+        @classmethod
+        def setMainMenu_(cls, menu):
+            cls.main_menu = menu
+
+        @classmethod
+        def setHelpMenu_(cls, menu):
+            cls.help_menu = menu
+
+    class _AppKit:
+        NSObject = _NSObject
+        NSMenu = _FakeMenu
+        NSMenuItem = _FakeMenuItem
+        NSApplication = _App
+        NSCommandKeyMask = 1 << 20
+        NSAlternateKeyMask = 1 << 19
+        NSControlKeyMask = 1 << 18
+        NSShiftKeyMask = 1 << 17
+
+    controller, lock, stopped = _controller(tmp_path)
+    assert launcher.install_native_menu(
+        controller, appkit=_AppKit, foundation=object())
+    top = _App.main_menu.items
+    assert [i.title for i in top] == ["ColorMatch", "File", "Edit",
+                                      "View", "Window", "Help"]
+    app_items = {i.title: i for i in top[0].submenu().items}
+    settings = app_items["Settings…"]
+    assert settings.key == ","
+    assert settings.mask == _AppKit.NSCommandKeyMask
+    assert settings.target is controller._menu_target
+    assert controller._menu_actions[settings.tag_value] == \
+        controller.open_settings
+    quit_item = app_items["Quit ColorMatch"]
+    assert quit_item.key == "q"
+    assert controller._menu_actions[quit_item.tag_value] == \
+        controller.quit
+    about = app_items["About ColorMatch"]
+    assert about.action == "orderFrontStandardAboutPanel:"
+    assert about.target is None
+    view_items = {i.title: i for i in top[3].submenu().items}
+    assert view_items["Reload"].key == "r"
+    assert _App.help_menu is top[5].submenu()
+
+
+def test_uploader_css_typography_and_button():
+    css = launcher.UPLOADER_CSS
+    assert '[data-testid="stFileUploaderDropzone"]' in css
+    assert "stFileUploaderDropzoneInstructions" in css
+    assert "font-size:16px" in css and "font-weight:550" in css
+    assert "font-size:12px" in css and "line-height:1.4" in css
+    assert "white-space:nowrap" in css
+    assert "min-width:max-content" in css
+    assert "-apple-system" in css
+
+
+def test_uploader_css_injection_script_persists():
+    script = launcher.uploader_css_script()
+    assert "cm-mac-uploader-css" in script
+    assert "MutationObserver" in script
+    assert "stFileUploaderDropzone" in script
+    window = _FakeWindow()
+    launcher.inject_uploader_css(window)
+    assert window.js == [script]
+
+    class _Dead:
+        def evaluate_js(self, code):
+            raise RuntimeError("window gone")
+
+    launcher.inject_uploader_css(_Dead())  # never raises
+
+
+def test_main_wires_menu_settings_quit_and_css():
+    src = (ROOT / "macos" / "launcher.py").read_text()
+    assert "window.events.closed += controller.on_main_closed" in src
+    assert "window.events.loaded += lambda: inject_uploader_css" in src
+    assert "_install_menu_when_shown(controller)" in src
+    assert "atexit.register(controller.cleanup)" in src
+    assert "signal.SIGTERM" in src
+    assert '"webview.menu"' in src  # bundle-check covers menu deps
+
+
+def test_full_standard_menu_bar_all_functional():
+    menus = {title: items for title, items in launcher.MENU_SPEC}
+    assert list(menus) == ["ColorMatch", "File", "Edit", "View",
+                           "Window", "Help"]
+    file_items = {t: (a, k) for t, a, k, m in menus["File"]}
+    assert file_items["New Session"] == ("new_session", "n")
+    assert file_items["Close Window"] == ("close_window", "w")
+    assert "Open Logs Folder" in file_items
+    edit = {t: (a, k, m) for t, a, k, m in menus["Edit"]}
+    assert edit["Undo"] == ("native:undo:", "z", "cmd")
+    assert edit["Redo"] == ("native:redo:", "z", "shift+cmd")
+    assert edit["Cut"][0] == "native:cut:"
+    assert edit["Copy"][0] == "native:copy:"
+    assert edit["Paste"][0] == "native:paste:"
+    assert edit["Select All"] == ("native:selectAll:", "a", "cmd")
+    window_items = {t: a for t, a, k, m in menus["Window"]}
+    assert window_items["Bring All to Front"] == "native:arrangeInFront:"
+    assert window_items["Minimize"] == "native:performMiniaturize:"
+    help_items = {t: a for t, a, k, m in menus["Help"]}
+    assert help_items["ColorMatch Help"] == "open_help"
+    assert help_items["Report an Issue…"] == "report_issue"
+    app_items = {t: a for t, a, k, m in menus["ColorMatch"]}
+    assert app_items["Check for Updates…"] == "check_updates"
+    # No fake items: every action is a controller method or native.
+    for items in menus.values():
+        for title, action, key, mods in items:
+            if action == "separator":
+                continue
+            if action.startswith("native:"):
+                assert action.endswith(":")
+            else:
+                assert hasattr(launcher.AppController, action), action
+
+
+def test_close_window_settings_vs_main(tmp_path, monkeypatch):
+    controller, lock, stopped = _controller(tmp_path)
+    controller.settings_window = _FakeAppWindow()
+    quit_calls = []
+    controller.quit = lambda: quit_calls.append(1)
+    monkeypatch.setattr(controller, "_key_window_title",
+                        lambda: "ColorMatch Settings")
+    controller.close_window()  # Settings key: close only Settings
+    assert controller.settings_window is None
+    assert quit_calls == []
+    controller.close_window()  # main: quit completely
+    assert quit_calls == [1]
+
+
+def test_new_session_and_help_actions(tmp_path, monkeypatch):
+    controller, lock, stopped = _controller(tmp_path)
+    restarted = []
+    controller.restart_engine = lambda: restarted.append(1) or {}
+    controller.new_session()
+    assert restarted == [1]
+    opened = []
+    monkeypatch.setattr(launcher.webbrowser, "open", opened.append)
+    controller.open_help()
+    controller.report_issue()
+    assert opened == [launcher.REPO_URL, launcher.ISSUES_URL]

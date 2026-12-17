@@ -14,6 +14,14 @@ Free, local macOS app for Apple Silicon. No account, no upload, no telemetry.
    If blocked: **System Settings → Privacy & Security → Open Anyway**.
 3. Open ColorMatch from Applications or the Dock.
 
+Like a normal Mac app, with a full menu bar — **ColorMatch, File,
+Edit, View, Window, Help**. **ColorMatch → Settings…** (⌘,) shows the
+engine status and lets you restart it, open logs/cache, check for
+updates, or quit completely. **⌘Q**, the red close button, and
+Settings → **Quit ColorMatch Completely** all stop the engine and
+exit fully (the Dock dot disappears). File → New Session (⌘N) starts
+fresh; View has Reload (⌘R) and zoom.
+
 ## Use it — 3 steps
 
 1. **Add a reference image** — a film still, screenshot, or photo with the look you want.
