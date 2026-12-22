@@ -1,4 +1,4 @@
-# ColorMatch
+# ColorMatch — Match a Clip to a Reference Image in DaVinci Resolve
 
 **Match your clip to a reference image and create a DaVinci Resolve grade automatically.**
 
@@ -83,6 +83,8 @@ Tests: `.venv/bin/python -m pytest -q`
 ## License
 
 [MIT](LICENSE) — free to use, copy, and modify.
+
+Made by [thisisazmain](https://github.com/thisisazmain).
 
 ---
 
