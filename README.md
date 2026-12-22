@@ -4,6 +4,8 @@
 
 Free, local macOS app for Apple Silicon. No account, no upload, no telemetry.
 
+<p align="center"><img src="docs/screenshots/colormatch.png" alt="ColorMatch matching a clip to a reference image in DaVinci Resolve — final Rec.709 preview and grade nodes" width="900"></p>
+
 ## Download
 
 **[Download ColorMatch for Mac (DMG)](https://github.com/thisisazmain/ColorMatch/releases/latest)**
@@ -79,6 +81,20 @@ First web run needs Python 3.12 and internet once to install packages
 (`brew install python@3.12 ffmpeg`). After that it runs offline.
 
 Tests: `.venv/bin/python -m pytest -q`
+
+## FAQ
+
+**Is ColorMatch free? Does it work with free DaVinci Resolve?**
+Yes. ColorMatch is free, and the PowerGrade/node recipe works in the free version of DaVinci Resolve.
+
+**Does my footage get uploaded anywhere?**
+No. ColorMatch runs locally on your Mac. Your clips and reference images stay on your computer.
+
+**Which cameras and log profiles are supported?**
+Sony S-Log3 with S-Gamut3.Cine, Sony S-Log2, and normal Rec.709 from iPhone/Android. You select your camera and profile in the app — nothing is fixed to one profile.
+
+**Does it replace a colorist?**
+No. It builds a strong starting grade that matches your reference; you do the final masks and finishing touches in Resolve.
 
 ## License
 
