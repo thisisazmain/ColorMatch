@@ -1,8 +1,8 @@
 # ColorMatch — Match a Clip to a Reference Image in DaVinci Resolve
 
-**Match your clip to a reference image and create a DaVinci Resolve grade automatically.**
+I shoot on a Sony ZV-E10, and I always have a reference image in mind — a film still, a screenshot, some look I want. Getting my clip close to that look in DaVinci Resolve used to take a lot of guessing. So I made ColorMatch. Give it your reference and a still from your clip, and it builds the grade for you — node by node, ready to use in Resolve.
 
-Free, local macOS app for Apple Silicon. No account, no upload, no telemetry.
+It's free and runs fully on your Mac (Apple Silicon). No account, no upload, no telemetry. Your footage never leaves your computer.
 
 <p align="center"><img src="docs/screenshots/colormatch.png" alt="ColorMatch matching a clip to a reference image in DaVinci Resolve — final Rec.709 preview and grade nodes" width="900"></p>
 
