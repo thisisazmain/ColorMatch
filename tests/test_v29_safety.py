@@ -61,7 +61,7 @@ def test_amber_ui_kept_no_cdn_no_autosave():
     assert "fonts.googleapis" not in APP
     assert "--cm-accent:#e8a33d" in APP  # v2.8 amber design kept
     assert "#4C8DFF" not in APP  # no neutral v3 UI
-    assert 'APP_VERSION = "2.9"' in APP
+    assert 'APP_VERSION = "2.10.5"' in APP
     assert "session recovery" not in APP.lower()
     assert "already color managed" in APP
     assert "Auto-crop black bars" in APP

@@ -18,7 +18,7 @@ def test_free_port_and_urls():
     port = launcher.find_free_port()
     assert 0 < port < 65536
     assert launcher.health_url(port) == \
-        f"http://127.0.0.1:{port}/_stcore/health"
+        f"http://127.0.0.1:{port}/api/health"
     assert launcher.app_url(port) == f"http://127.0.0.1:{port}/"
 
 
@@ -58,17 +58,16 @@ def test_server_command_frozen_reexecs_self():
     cmd = launcher.server_command(9123, frozen=True,
                                   executable="/Applications/ColorMatch.app/"
                                              "Contents/MacOS/ColorMatch")
-    assert cmd[1:] == ["--streamlit-server", "9123"]
+    assert cmd[1:] == ["--desktop-server", "9123", ""]
 
 
-def test_server_command_dev_uses_streamlit_module(tmp_path):
+def test_server_command_dev_uses_desktop_backend(tmp_path):
     cmd = launcher.server_command(9123, root=tmp_path, frozen=False,
-                                  executable="/usr/bin/python3")
-    assert cmd[:3] == ["/usr/bin/python3", "-m", "streamlit"]
-    assert cmd[3] == "run"
-    assert cmd[4] == str(tmp_path / "app.py")
-    assert "127.0.0.1" in cmd and "9123" in cmd
-    assert "false" in cmd  # gatherUsageStats off
+                                  executable="/usr/bin/python3",
+                                  token="tok")
+    assert cmd == ["/usr/bin/python3",
+                   str(tmp_path / "desktop_server.py"),
+                   "--port", "9123", "--token", "tok"]
 
 
 def test_server_env_adds_homebrew_ffmpeg_path(tmp_path):
@@ -189,7 +188,7 @@ def test_splash_html_branded_with_spinner():
     assert "ColorMatch" in html and ">CM<" in html
     assert "spinner" in html and "@keyframes" in html
     assert 'id="cm-status"' in html
-    assert "VERSION 2.9" in html
+    assert "VERSION 2.10.5" in html
     assert "http://" not in html and "https://" not in html  # offline
 
 
@@ -454,6 +453,10 @@ def _seeded_root(tmp_path):
     """Bundle root with mpl-data font + valid font-cache seed."""
     root = _fake_bundle(
         tmp_path, seed_entries=[_entry("fonts/ttf/DejaVuSans.ttf")])
+    (root / "desktop").mkdir(exist_ok=True)
+    (root / "desktop" / "index.html").write_text("<html></html>")
+    (root / "desktop_server.py").write_text("# backend\n")
+    (root / "app.py").write_text("# fallback\n")
     return root, tmp_path / "home"
 
 
@@ -605,7 +608,7 @@ def test_menu_spec_has_settings_quit_reload_shortcuts():
 
 def test_settings_html_version_status_and_quit_button():
     html = launcher.settings_html(9123, "Running")
-    assert "Version 2.9" in html
+    assert "Version 2.10.5" in html
     assert "Running" in html and "127.0.0.1:9123" in html
     for fn in ("restart_engine", "open_logs", "open_cache",
                "check_updates", "quit_app", "get_status"):
@@ -659,7 +662,7 @@ def test_settings_api_bridge(tmp_path, monkeypatch):
     controller.task = type("T", (), {"proc": proc, "failed": False})()
     api = launcher.SettingsApi(controller)
     assert api.get_status() == {"status": "Running", "port": 9123,
-                                "version": "2.9"}
+                                "version": "2.10.5"}
     assert "Logs" in api.open_logs()["message"]
     assert "Cache" in api.open_cache()["message"]
     assert any(p.endswith("Logs/ColorMatch") for p in opened)
@@ -689,7 +692,7 @@ def test_open_settings_creates_then_focuses(tmp_path):
     controller.open_settings()
     assert created[0][0] == "ColorMatch Settings"
     assert isinstance(created[0][1]["js_api"], launcher.SettingsApi)
-    assert "Version 2.9" in created[0][1]["html"]
+    assert "Version 2.10.5" in created[0][1]["html"]
     first = controller.settings_window
     controller.open_settings()  # second time: focus, no new window
     assert len(created) == 1 and first.shown_count == 1
@@ -910,7 +913,7 @@ def test_uploader_css_injection_script_persists():
 def test_main_wires_menu_settings_quit_and_css():
     src = (ROOT / "macos" / "launcher.py").read_text()
     assert "window.events.closed += controller.on_main_closed" in src
-    assert "window.events.loaded += lambda: inject_uploader_css" in src
+    assert "events.loaded" not in src  # desktop UI needs no CSS patch
     assert "_install_menu_when_shown(controller)" in src
     assert "atexit.register(controller.cleanup)" in src
     assert "signal.SIGTERM" in src

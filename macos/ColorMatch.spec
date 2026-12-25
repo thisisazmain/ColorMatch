@@ -20,8 +20,12 @@ MACOS_DIR = os.path.join(ROOT, "macos")
 ICON = os.path.join(MACOS_DIR, "ColorMatch.icns")
 
 datas = [
-    # The Streamlit script and engine, read from sys._MEIPASS at runtime.
+    # Desktop backend + frontend (Mac app UI), the Streamlit script
+    # (emergency web fallback, unused by the Mac app) and the engine,
+    # read from sys._MEIPASS at runtime.
     (os.path.join(ROOT, "app.py"), "."),
+    (os.path.join(ROOT, "desktop_server.py"), "."),
+    (os.path.join(ROOT, "desktop"), "desktop"),
     (os.path.join(ROOT, "colormatch"), "colormatch"),
 ]
 
@@ -156,16 +160,16 @@ app = BUNDLE(
     name="ColorMatch.app",
     icon=ICON if os.path.exists(ICON) else None,
     bundle_identifier="com.thisisazmain.colormatch",
-    version="2.9",
+    version="2.10.5",
     info_plist={
         "CFBundleName": "ColorMatch",
         "CFBundleDisplayName": "ColorMatch",
-        "CFBundleShortVersionString": "2.9",
-        "CFBundleVersion": "2.9",
+        "CFBundleShortVersionString": "2.10.5",
+        "CFBundleVersion": "2.10.5",
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "LSApplicationCategoryType": "public.app-category.graphics-design",
-        # The UI is served from 127.0.0.1 by the bundled Streamlit.
+        # The UI is served from 127.0.0.1 by the bundled desktop backend.
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         "NSHumanReadableCopyright": "ColorMatch — personal use",
     },

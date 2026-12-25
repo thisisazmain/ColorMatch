@@ -2,9 +2,10 @@
 
 Opens ColorMatch in a native macOS window (WKWebView via pywebview)
 instead of Terminal + browser. The window appears instantly with a
-branded splash while the exact same Streamlit app (app.py, v2.9
-UI/engine unchanged) starts as a child process on a free localhost
-port in parallel; when Streamlit answers its health check the same
+branded splash while the desktop backend (desktop_server.py +
+desktop/index.html single-window UI, same colormatch engine) starts
+as a child process on a free localhost port in parallel; when it
+answers its health check the same
 window navigates to the app. Before the server starts, the launcher
 seeds/validates matplotlib's font cache (see ensure_font_cache) so
 the >5s system-font scan never runs at launch. The server child also
@@ -17,8 +18,9 @@ Frozen (PyInstaller .app) behaviour:
   * Resources (app.py, colormatch/) are read from sys._MEIPASS inside
     the .app bundle; nothing is ever written inside the bundle.
   * The server child is this same executable re-run with
-    ``--streamlit-server <port>`` (there is no separate Python inside
-    a PyInstaller bundle to call ``-m streamlit`` with).
+    ``--desktop-server <port> <token>`` (there is no separate Python
+    inside a PyInstaller bundle). The Streamlit app.py + run.sh stay
+    in the repo as the emergency web fallback, unused by the Mac app.
   * Writable state stays where v2.9 already put it (~/.colormatch),
     plus ~/Library/Caches/ColorMatch for matplotlib/font caches and
     ~/Library/Logs/ColorMatch for the server log.
@@ -27,7 +29,7 @@ Frozen (PyInstaller .app) behaviour:
     Intel) because Finder-launched apps get a minimal PATH.
 
 Development behaviour (``python macos/launcher.py``): same window,
-server child is ``python -m streamlit run app.py``.
+server child is ``python desktop_server.py``.
 
 No autosave is added here; this is packaging only.
 """
@@ -52,8 +54,8 @@ import webbrowser
 from pathlib import Path
 
 APP_NAME = "ColorMatch"
-HEALTH_PATH = "/_stcore/health"
-SERVER_FLAG = "--streamlit-server"
+HEALTH_PATH = "/api/health"
+SERVER_FLAG = "--desktop-server"
 # Build-time smoke check: build_mac_app.sh runs the built .app with
 # this flag before creating the DMG; it imports everything the first
 # script run needs and exits nonzero on any failure, so a bundle
@@ -67,7 +69,7 @@ EXTRA_PATH_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 # fallback when no seed metadata is present (dev runs).
 FONTLIST_VERSION = 390
 FONT_SEED_META = "fontlist-seed.meta.json"
-APP_VERSION = "2.9"
+APP_VERSION = "2.10.5"
 RELEASES_URL = "https://github.com/thisisazmain/ColorMatch/releases"
 REPO_URL = "https://github.com/thisisazmain/ColorMatch"
 ISSUES_URL = REPO_URL + "/issues/new"
@@ -299,8 +301,9 @@ def health_url(port: int) -> str:
     return f"http://127.0.0.1:{port}{HEALTH_PATH}"
 
 
-def app_url(port: int) -> str:
-    return f"http://127.0.0.1:{port}/"
+def app_url(port: int, token: str = "") -> str:
+    url = f"http://127.0.0.1:{port}/"
+    return url + (f"?token={token}" if token else "")
 
 
 def wait_for_health(port: int, timeout: float = 60.0,
@@ -343,14 +346,17 @@ def streamlit_args(port: int, script: Path) -> list[str]:
 
 def server_command(port: int, root: Path | None = None,
                    frozen: bool | None = None,
-                   executable: str | None = None) -> list[str]:
+                   executable: str | None = None,
+                   token: str = "") -> list[str]:
     frozen = is_frozen() if frozen is None else frozen
     executable = executable or sys.executable
     if frozen:
-        # Re-run ourselves; main() sees SERVER_FLAG and becomes Streamlit.
-        return [executable, SERVER_FLAG, str(port)]
-    return [executable, "-m", "streamlit",
-            *streamlit_args(port, app_script(root))]
+        # Re-run ourselves; main() sees SERVER_FLAG and becomes the
+        # desktop backend (custom UI, same engine).
+        return [executable, SERVER_FLAG, str(port), token]
+    root = root or resource_root()
+    return [executable, str(root / "desktop_server.py"),
+            "--port", str(port), "--token", token]
 
 
 def server_env(base_env: dict | None = None,
@@ -371,6 +377,9 @@ def server_env(base_env: dict | None = None,
     env["STREAMLIT_BROWSER_GATHER_USAGE_STATS"] = "false"
     env["STREAMLIT_SERVER_HEADLESS"] = "true"
     env["STREAMLIT_CLIENT_TOOLBAR_MODE"] = "minimal"
+    # Mac-app mode: app.py saves downloads straight to ~/Downloads
+    # (WKWebView has no download delegate for blob downloads).
+    env["COLORMATCH_MAC_APP"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # never write inside the .app
     # Headless plotting backend, chosen before matplotlib ever imports
     # (avoids probing for a GUI toolkit at startup).
@@ -412,6 +421,7 @@ PREWARM_MODULES = (
     "colormatch.recipe",
     "colormatch.scopes",
     "colormatch.viewer",
+    "desktop_server",
 )
 
 
@@ -494,6 +504,12 @@ def run_bundle_check(importer=None, root: Path | None = None,
         emit(f"Bundle check FAILED: font cache seed at {seed_path}")
     emit(f"Bundle check: {ensure_font_cache(home=home, root=root)}")
 
+    for rel in ("desktop/index.html", "desktop_server.py", "app.py"):
+        if (root / rel).is_file():
+            emit(f"Bundle check: {rel} present")
+        else:
+            failures.append(f"missing bundled file: {rel}")
+            emit(f"Bundle check FAILED: missing {rel}")
     modules = BUNDLE_CHECK_MODULES + (
         ("AppKit", "Foundation") if sys.platform == "darwin" else ())
     for name in modules:
@@ -526,29 +542,22 @@ def _prewarm_in_background() -> threading.Thread:
     return thread
 
 
-def run_streamlit_server(port: int) -> int:
-    """Entry point for the frozen child process: become Streamlit."""
+def run_desktop_server(port: int, token: str = "") -> int:
+    """Entry point for the frozen child: become the desktop backend."""
     root = resource_root()
-    script = app_script(root)
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
     os.chdir(root)
-    # Force the seeded cache location before anything imports
-    # matplotlib (the parent already set this; belt and braces for a
-    # directly re-exec'd child).
     os.environ["MPLCONFIGDIR"] = str(mpl_config_dir())
     os.environ["XDG_CACHE_HOME"] = str(cache_dir())
     os.environ["MPLBACKEND"] = "Agg"
+    os.environ["COLORMATCH_MAC_APP"] = "1"
     print(f"[colormatch] MPLCONFIGDIR={os.environ['MPLCONFIGDIR']}",
           file=sys.stderr, flush=True)
     _prewarm_in_background()
-    # Streamlit's own CLI entry; argv is exactly what `streamlit run`
-    # would receive, so the v2.9 app runs unmodified.
-    sys.argv = ["streamlit", *streamlit_args(port, script)]
-    from streamlit.web import cli as stcli
+    import desktop_server
 
-    return int(stcli.main() or 0)
-
+    return desktop_server.serve(port, token)
 
 def stop_server(proc: subprocess.Popen, timeout: float = 5.0) -> None:
     """Terminate the server process group; escalate to SIGKILL."""
@@ -645,7 +654,7 @@ def splash_html() -> str:
   <p class="sub">Match a reference look to your clip</p>
   <div class="spinner"></div>
   <div id="cm-status">Starting engine…</div>
-  <div class="pill">VERSION 2.9 · LOCAL · PRIVATE</div>
+  <div class="pill">VERSION 2.10.5 · LOCAL · PRIVATE</div>
 </div></body></html>"""
 
 
@@ -682,7 +691,7 @@ class StartupTask:
 
     def __init__(self, window, port: int, log_path: Path,
                  closed: threading.Event, popen=None, wait=None,
-                 prepare=None):
+                 prepare=None, token: str = ""):
         self.window = window
         self.port = port
         self.log_path = log_path
@@ -694,6 +703,7 @@ class StartupTask:
         # Optional pre-server step (font-cache seeding in main());
         # returns a status line written to the server log.
         self._prepare = prepare
+        self.token = token
 
     def run(self) -> None:
         try:
@@ -706,7 +716,7 @@ class StartupTask:
                     log.write(f"[colormatch] {status}\n".encode())
                     log.flush()
                 self.proc = self._popen(
-                    server_command(self.port),
+                    server_command(self.port, token=self.token),
                     cwd=str(resource_root()),
                     env=server_env(),
                     stdout=log,
@@ -731,7 +741,7 @@ class StartupTask:
         if self._wait(self.port, timeout=90.0, closed=self.closed):
             if not self.closed.is_set():
                 try:
-                    self.window.load_url(app_url(self.port))
+                    self.window.load_url(app_url(self.port, self.token))
                 except Exception:
                     pass  # window went away mid-navigation
             return
@@ -762,7 +772,7 @@ class StartupTask:
 # And its quit paths leak the server child: Cmd+Q in the WKWebView only
 # calls NSApp.stop_ (run loop stops, process/Dock dot stay), while the
 # default menu Quit calls NSApp.terminate_ which exits the process
-# without running main()'s finally, orphaning the Streamlit child
+# without running main()'s finally, orphaning the engine child
 # (own session/group). So after the window is shown we install a real
 # native menu (with Cmd+, / Cmd+Q / Cmd+R) whose Quit runs our cleanup
 # first: stop the server process group, release the lock, destroy the
@@ -982,7 +992,7 @@ class AppController:
 
     Every quit path (menu Quit / Cmd+Q, Settings Quit button, main
     window red close button, SIGTERM) funnels into quit(), which is
-    idempotent: stop the Streamlit process group (SIGTERM, then
+    idempotent: stop the engine process group (SIGTERM, then
     SIGKILL), release the single-instance lock, destroy both windows
     so the GUI loop returns and the process exits — Dock dot gone,
     no orphan server. A watchdog force-exits if window teardown
@@ -1000,6 +1010,7 @@ class AppController:
         self.settings_window = None
         self.task: StartupTask | None = None
         self.port = 0
+        self.token = ""
         self.zoom = 1.0
         self._webview = webview_module
         self._opener = opener or self._open_path
@@ -1029,9 +1040,13 @@ class AppController:
 
     # ---------------------------------------------------------- engine
     def start_engine(self, prepare=None) -> threading.Thread:
+        import secrets
+
         self.port = find_free_port()
+        self.token = secrets.token_urlsafe(24)
         self.task = StartupTask(self.window, self.port, self.log_path,
-                                self.closed, prepare=prepare)
+                                self.closed, prepare=prepare,
+                                token=self.token)
         thread = threading.Thread(target=self.task.run,
                                   name="cm-startup", daemon=True)
         thread.start()
@@ -1123,7 +1138,7 @@ class AppController:
             return
         try:
             if self.engine_status() == "Running":
-                self.window.load_url(app_url(self.port))
+                self.window.load_url(app_url(self.port, self.token))
             # During splash/startup there is nothing to reload yet.
         except Exception:
             pass
@@ -1328,7 +1343,7 @@ def _install_menu_when_shown(controller: AppController) -> None:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == [SERVER_FLAG]:
-        return run_streamlit_server(int(argv[1]))
+        return run_desktop_server(int(argv[1]), argv[2] if len(argv) > 2 else "")
     if argv[:1] == [BUNDLE_CHECK_FLAG]:
         return run_bundle_check()
 
@@ -1364,8 +1379,6 @@ def main(argv: list[str] | None = None) -> int:
         controller.window = window
         # Red close button = quit completely (server included).
         window.events.closed += controller.on_main_closed
-        # Mac-only uploader typography polish, on load and reload.
-        window.events.loaded += lambda: inject_uploader_css(window)
         thread = controller.start_engine(prepare=ensure_font_cache)
         _install_menu_when_shown(controller)
         webview.start(gui="cocoa")  # WKWebView; returns when windows close

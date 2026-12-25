@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ColorMatch</title>
+<style>
+:root{
+  --bg:#101216;--sidebar:#171a20;--panel:#1b1f27;--panel2:#21262f;
+  --line:#2a303b;--text:#f2f4f8;--body:#c6cdd9;--muted:#8d97a9;
+  --accent:#e8a33d;--accent2:#f4bc63;--accent-ink:#241806;
+  --red:#ff5c57;--green:#63d68a;--radius:10px;
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
+  --text-title2:600 17px/22px var(--font);
+  --text-title:600 15px/20px var(--font);
+  --text-headline:600 13px/16px var(--font);
+  --text-body:400 13px/16px var(--font);
+  --text-body-medium:500 13px/16px var(--font);
+  --text-subhead:400 12px/16px var(--font);
+  --text-subhead-medium:500 12px/16px var(--font);
+  --text-footnote:400 11px/14px var(--font);
+  --text-label:600 11px/14px var(--font);
+  --text-caption:600 10px/13px var(--font);
+  font-family:var(--font);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--body);
+  font:var(--text-body);letter-spacing:0;font-optical-sizing:auto;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+button{font:var(--text-body-medium);letter-spacing:0;color:var(--text);
+  background:var(--panel2);border:1px solid var(--line);border-radius:8px;
+  padding:0 14px;min-height:32px;overflow:hidden;text-overflow:ellipsis;
+  cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
+  gap:6px;text-align:center;white-space:nowrap}
+button:hover:not(:disabled){background:#272e3a}
+button:disabled{opacity:.42;cursor:default}
+button.primary{background:linear-gradient(180deg,var(--accent2),var(--accent));
+  color:var(--accent-ink);border-color:#c98a2e;font:var(--text-body-medium)}
+button.primary:hover:not(:disabled){filter:brightness(1.06)}
+input,select{font:var(--text-body);letter-spacing:0;color:var(--text);
+  background:#14171d;border:1px solid var(--line);border-radius:8px;
+  padding:0 10px;width:100%;min-height:32px}
+input[type=range]{padding:0;accent-color:var(--accent);border:0;background:none}
+label{display:block;color:var(--muted);font:var(--text-label);letter-spacing:0;margin:12px 0 5px}
+h2{font:var(--text-title);letter-spacing:0;color:var(--text)}
+h3{font:var(--text-headline);letter-spacing:0;color:var(--text)}
+.muted{color:var(--muted);font:var(--text-subhead);letter-spacing:0}
+#app{display:grid;grid-template-rows:1fr 58px;height:100vh}
+#main{display:grid;grid-template-columns:300px minmax(0,1fr) 348px;min-height:0}
+/* ---------- sidebar ---------- */
+#sidebar{background:var(--sidebar);border-right:1px solid var(--line);
+  padding:16px 14px;display:flex;flex-direction:column;gap:16px;overflow-y:auto}
+.steps{display:flex;flex-direction:column;gap:4px}
+.step{display:flex;align-items:center;gap:10px;padding:0 10px;border-radius:9px;
+  border:1px solid transparent;background:none;width:100%;justify-content:flex-start;
+  color:var(--body);font:var(--text-body);letter-spacing:0;min-height:32px}
+.step .n{width:22px;height:22px;border-radius:50%;flex:0 0 auto;display:flex;
+  align-items:center;justify-content:center;font:var(--text-label);font-variant-numeric:tabular-nums;
+  background:var(--panel2);border:1px solid var(--line);color:var(--muted)}
+.step.active{background:var(--panel2);border-color:var(--line);color:var(--text);font:var(--text-headline)}
+.step.active .n{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.step.done .n{background:#23402e;border-color:#2f5a3e;color:var(--green)}
+.side-label{font:var(--text-label);letter-spacing:.02em;color:var(--muted);
+  margin-bottom:8px}
+.source{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+  padding:8px;margin-bottom:10px}
+.source img{width:100%;height:96px;object-fit:contain;border-radius:6px;display:block;
+  background:#0b0d10}
+.source .empty{height:96px;border-radius:6px;background:#0b0d10;display:flex;
+  align-items:center;justify-content:center;color:var(--muted);font:var(--text-subhead);
+  border:1px dashed var(--line)}
+.source .row{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:8px}
+.source .fname{font:var(--text-subhead);letter-spacing:0;color:var(--body);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.source button{padding:0 10px;min-height:28px;font:var(--text-subhead-medium);flex:0 0 auto}
+#sidebar .drop{padding:6px}
+#sidebar .drop b{margin:6px 0 2px}
+#sidebar .segmented{margin-bottom:8px}
+#sidebar .segmented button{flex:1}
+.grade-wrap{position:sticky;bottom:-16px;background:var(--sidebar);
+  padding:12px 0 16px;margin-top:auto}
+.grade-wrap .big-btn{margin-top:0}
+.waiting{padding:8px 0}
+.waiting p{margin-top:6px}
+/* ---------- center preview ---------- */
+#center{display:flex;flex-direction:column;min-width:0;min-height:0;padding:16px 18px 12px}
+#preview-head{display:flex;align-items:center;justify-content:space-between;gap:14px;
+  margin-bottom:10px;flex:0 0 auto}
+#preview-title{font:var(--text-headline);letter-spacing:0;color:var(--text)}
+.segmented{display:flex;background:var(--panel);border:1px solid var(--line);
+  border-radius:9px;padding:3px;gap:2px}
+.segmented button{border:0;background:none;border-radius:6px;
+  color:var(--muted);font:var(--text-subhead-medium);min-height:28px;padding:0 12px}
+.segmented button.active{background:var(--panel2);color:var(--text)}
+#stage{flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;
+  position:relative}
+#stage .frame{position:relative;width:100%;height:100%;line-height:0;display:flex;align-items:center;justify-content:center}
+#preview-img{width:100%;height:100%;object-fit:contain;display:block}
+#wipe-img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;
+  border-radius:8px;display:none;pointer-events:none}
+#empty-state{text-align:center;max-width:420px;padding:30px}
+#empty-state h2{font:var(--text-title2);letter-spacing:0;margin-bottom:8px}
+#strip{flex:0 0 auto;display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.thumb{padding:0}
+.thumb img{width:100%;height:118px;object-fit:contain;background:#0b0d10;border-radius:6px;display:block}
+.thumb .cap{font:var(--text-footnote);letter-spacing:0;color:var(--muted);text-align:center;margin-top:6px}
+#wipe-row{display:none;align-items:center;gap:12px;margin-top:10px;flex:0 0 auto}
+#wipe-row input{flex:1}
+#scopes{display:none;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:12px;flex:0 0 auto}
+#scopes img{width:100%;height:150px;object-fit:contain;background:#171a1f;
+  border:1px solid var(--line);border-radius:var(--radius)}
+/* ---------- right panel ---------- */
+#panel{border-left:1px solid var(--line);background:var(--sidebar);
+  overflow-y:auto;padding:16px;min-height:0}
+.panel-page{display:none}
+.panel-page.active{display:block}
+.drop{font:var(--text-subhead);letter-spacing:0;border:1.5px dashed var(--line);border-radius:var(--radius);padding:18px 14px;
+  text-align:center;color:var(--muted);cursor:pointer;background:var(--panel)}
+.drop:hover,.drop.over{border-color:var(--accent);color:var(--body)}
+.drop b{color:var(--text);display:block;font:var(--text-headline);letter-spacing:0;margin-bottom:2px}
+.drop .chosen{color:var(--accent2);font:var(--text-footnote);letter-spacing:0;word-break:break-all}
+.switch-row{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:9px 0}
+.switch-row .txt{flex:1;min-width:0}
+.switch-row .txt b{display:block;color:var(--text);font:var(--text-headline);letter-spacing:0}
+.switch-row .txt span{color:var(--muted);font:var(--text-footnote);letter-spacing:0;display:block}
+.switch{position:relative;width:42px;height:25px;flex:0 0 auto;cursor:pointer}
+.switch input{opacity:0;width:0;height:0;position:absolute}
+.switch i{position:absolute;inset:0;border-radius:999px;background:#3a414e;
+  transition:background .15s}
+.switch i::after{content:"";position:absolute;top:2.5px;left:3px;width:20px;height:20px;
+  border-radius:50%;background:#fff;transition:transform .15s}
+.switch input:checked + i{background:var(--red)}
+.switch input:checked + i::after{transform:translateX(16px)}
+.badge{display:inline-block;font:var(--text-caption);letter-spacing:0;
+  padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.badge.ok{color:var(--green);border-color:#2f5a3e}
+.badge.warn{color:var(--accent2);border-color:#6b5220}
+.notice{background:#2a2113;border:1px solid #6b5220;color:#f0d9ae;border-radius:var(--radius);
+  padding:10px 12px;font:var(--text-subhead);letter-spacing:0;margin-top:12px}
+.notice.info{background:var(--panel);border-color:var(--line);color:var(--body)}
+.big-btn{width:100%;padding:0 16px;min-height:32px;font:var(--text-body-medium);margin-top:16px}
+details{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;color:var(--muted);font:var(--text-body-medium);letter-spacing:0;min-height:28px;
+  list-style:none;display:flex;justify-content:space-between;align-items:center}
+summary::after{content:"›";font:var(--text-title);transition:transform .15s}
+details[open] summary::after{transform:rotate(90deg)}
+.slider-row{margin:10px 0}
+.slider-row .lab{display:flex;justify-content:space-between;font:var(--text-subhead);
+  letter-spacing:0;color:var(--body);margin-bottom:4px}
+.slider-row .val{color:var(--accent2);font-variant-numeric:tabular-nums}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.grid3 button,.grid2 button{width:100%;min-height:32px}
+/* node list: ONE border per row, nothing nested */
+#node-list{display:flex;flex-direction:column;gap:6px;margin-top:12px}
+.node{display:flex;align-items:center;gap:10px;width:100%;text-align:left;
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+  padding:10px 12px;cursor:pointer;justify-content:flex-start}
+.node:hover{border-color:#39424f}
+.node.selected{background:#3a2c14;border-color:var(--accent)}
+.node.off{opacity:.48}
+.node .num{font:var(--text-label);letter-spacing:0;color:var(--muted);flex:0 0 22px;
+  text-align:center;font-variant-numeric:tabular-nums}
+.node.selected .num{color:var(--accent2)}
+.node .meta{flex:1;min-width:0}
+.node .nm{display:block;color:var(--text);font:var(--text-headline);letter-spacing:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node .vl{display:block;color:var(--muted);font:var(--text-subhead);letter-spacing:0;
+  font-variant-numeric:tabular-nums;margin-top:0;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.node .switch{margin-left:auto}
+#node-detail{margin-top:16px;border-top:1px solid var(--line);padding-top:14px}
+table.steps-table{width:100%;border-collapse:collapse;margin:10px 0}
+table.steps-table td{padding:6px 8px;border-bottom:1px solid var(--line);
+  font:var(--text-subhead);letter-spacing:0;vertical-align:top}
+table.steps-table td.n{color:var(--accent2);width:24px;text-align:center;font-variant-numeric:tabular-nums}
+table.steps-table td.v{text-align:right;color:var(--text);font:var(--text-subhead-medium);
+  font-variant-numeric:tabular-nums}
+pre.copy{background:#0d0f13;border:1px solid var(--line);border-radius:8px;
+  padding:10px;font:400 12px/16px ui-monospace,"SF Mono",Menlo,monospace;
+  letter-spacing:0;white-space:pre-wrap;color:var(--body);margin:10px 0}
+.ba{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.ba img{width:100%;height:110px;object-fit:contain;background:#0b0d10;border-radius:8px;display:block}
+.ba .cap{font:var(--text-footnote);letter-spacing:0;color:var(--muted);text-align:center;margin-top:4px}
+.check-item{display:flex;gap:10px;align-items:flex-start;padding:9px 0;
+  border-bottom:1px solid var(--line)}
+.check-item input{width:auto;margin-top:2px;accent-color:var(--accent)}
+.check-item .t{flex:1;min-width:0;font:var(--text-body);letter-spacing:0}
+.check-item.done .t{opacity:.5;text-decoration:line-through}
+ol.mini{margin:8px 0 8px 18px;color:var(--body);font:var(--text-subhead);letter-spacing:0}
+/* ---------- bottom bar ---------- */
+#bottombar{display:flex;align-items:center;gap:12px;padding:0 16px;
+  background:var(--sidebar);border-top:1px solid var(--line)}
+#status{flex:1;min-width:0;color:var(--muted);font:var(--text-subhead);letter-spacing:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#status b{color:var(--green);font-weight:600;font-variant-numeric:tabular-nums}
+#status .err{color:var(--red)}
+#bottombar button{padding:0 16px;min-height:32px;height:32px;flex:0 1 auto;min-width:0}
+#save-powergrade{padding:0 18px;font:var(--text-body-medium)}
+.spin{display:inline-block;width:13px;height:13px;border-radius:50%;
+  border:2px solid rgba(255,255,255,.25);border-top-color:#fff;
+  animation:sp .7s linear infinite;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+@media (max-width:1180px){#main{grid-template-columns:264px minmax(0,1fr) 310px}}
+</style></head>
+<body>
+<div id="app">
+ <div id="main">
+  <!-- sidebar -->
+  <aside id="sidebar">
+    <nav class="steps">
+      <button class="step active" data-step="import"><span class="n">1</span>Import</button>
+      <button class="step" data-step="grade" id="step-grade" disabled><span class="n">2</span>Grade</button>
+      <button class="step" data-step="export" id="step-export" disabled><span class="n">3</span>Export</button>
+    </nav>
+    <div>
+      <div class="side-label">Sources</div>
+      <div class="source">
+        <label style="margin-top:0">Reference image — the look you want</label>
+        <div class="drop" id="drop-ref">
+          <div id="side-ref-img"><div class="empty">Drop reference image<br>or click to choose</div></div>
+          <div class="chosen" id="chosen-ref"></div>
+        </div>
+        <input type="file" id="file-ref" accept="image/*,.tif,.tiff" hidden>
+        <div class="switch-row"><div class="txt"><b>Auto-crop black bars</b>
+          <span>Letterbox bars skew the measurements.</span></div>
+          <label class="switch"><input type="checkbox" id="auto-crop" checked><i></i></label></div>
+        <div class="row"><span class="fname" id="side-ref-name">Reference</span>
+        <button id="change-ref">Change</button></div></div>
+      <div class="source">
+        <label style="margin-top:0">Your clip — unedited</label>
+        <div class="segmented" id="clip-kind">
+          <button data-kind="still" class="active">Still frame</button>
+          <button data-kind="video">Video MP4/MOV</button>
+        </div>
+        <div class="drop" id="drop-clip">
+          <div id="side-clip-img"><div class="empty">Drop your clip<br>or click to choose</div></div>
+          <div class="chosen" id="chosen-clip"></div>
+        </div>
+        <input type="file" id="file-clip" accept="image/*,.tif,.tiff" hidden>
+        <div id="frame-picker" style="display:none">
+          <div class="slider-row"><div class="lab"><span>Frame (seconds)</span>
+            <span class="val" id="frame-val">1.0s</span></div>
+            <input type="range" id="frame-time" min="0" max="10" step="0.1" value="1"></div>
+        </div>
+        <div class="row"><span class="fname" id="side-clip-name">Your clip</span>
+        <button id="change-clip">Change</button></div></div>
+    </div>
+    <div>
+      <div class="side-label">Camera</div>
+      <label style="margin-top:0">Camera make</label>
+      <select id="make"><option>Sony</option><option>Apple</option>
+        <option>Android</option><option>Other</option></select>
+      <label>Model</label>
+      <input id="model" value="ZV-E10">
+      <label>Footage profile</label>
+      <select id="profile"></select>
+      <div style="margin-top:8px"><span class="badge ok" id="calib-badge"></span></div>
+      <div class="switch-row"><div class="txt"><b>Already color managed</b>
+        <span>Project/clip already has CST nodes — skip ours, no double conversion.</span></div>
+        <label class="switch"><input type="checkbox" id="already-managed"><i></i></label></div>
+      <details><summary>Advanced import</summary>
+        <div class="grid2">
+          <div><label>CST In tone mapping</label>
+            <select id="tm-in"><option>DaVinci</option><option>None</option></select></div>
+          <div><label>CST Out tone mapping</label>
+            <select id="tm-out"><option>DaVinci</option><option>None</option></select></div>
+        </div>
+        <div class="switch-row"><div class="txt"><b>Exclude a rectangle</b>
+          <span>Ignore an area (text, watermark) while measuring.</span></div>
+          <label class="switch"><input type="checkbox" id="use-exclude"><i></i></label></div>
+        <div id="exclude-fields" style="display:none">
+          <div class="grid2">
+            <div><label>Left %</label><input type="number" id="ex0" value="0" min="0" max="95"></div>
+            <div><label>Right %</label><input type="number" id="ex1" value="100" min="5" max="100"></div>
+            <div><label>Top %</label><input type="number" id="ex2" value="0" min="0" max="95"></div>
+            <div><label>Bottom %</label><input type="number" id="ex3" value="100" min="5" max="100"></div>
+          </div>
+        </div>
+      </details>
+      <div id="import-notes"></div>
+    </div>
+    <div class="grade-wrap">
+      <button class="primary big-btn" id="grade-btn">Grade my clip</button>
+    </div>
+  </aside>
+
+  <!-- center -->
+  <section id="center">
+    <div id="preview-head">
+      <div id="preview-title">Final Rec.709</div>
+      <div class="segmented" id="viewer-modes">
+        <button data-mode="Final" class="active">Final</button>
+        <button data-mode="False color">False color</button>
+        <button data-mode="Clipping">Clipping</button>
+        <button data-mode="Skin qualifier">Skin</button>
+      </div>
+    </div>
+    <div id="stage">
+      <div id="empty-state">
+        <h2>Match a reference look to your clip</h2>
+        <p class="muted">Add a reference image and your unedited clip on the
+        left. ColorMatch converts your S-Log clip to Rec.709, grades it
+        toward the reference, and builds the DaVinci Resolve node tree
+        for you.</p>
+      </div>
+      <div class="frame" id="frame" style="display:none">
+        <img id="preview-img" alt="Final grade preview">
+        <img id="wipe-img" alt="">
+      </div>
+    </div>
+    <div id="wipe-row"><span class="muted">Converted</span>
+      <input type="range" id="wipe" min="0" max="100" value="50">
+      <span class="muted">Final</span></div>
+    <div id="scopes"></div>
+    <div id="strip" style="display:none">
+      <div class="thumb"><img id="thumb-ref" alt="Reference">
+        <div class="cap">Reference</div></div>
+      <div class="thumb"><img id="thumb-converted" alt="Converted">
+        <div class="cap">Converted Rec.709, no grade</div></div>
+    </div>
+  </section>
+
+  <!-- right panel -->
+  <aside id="panel">
+    <!-- ADJUSTMENTS (waiting) -->
+    <div class="panel-page active waiting" id="page-waiting">
+      <h2>Adjustments</h2>
+      <p class="muted">Add your reference and clip on the left, then press
+      <b style="color:var(--text)">Grade my clip</b>. Node adjustments will
+      appear here.</p>
+    </div>
+
+    <!-- GRADE -->
+    <div class="panel-page" id="page-grade">
+      <h2>2 · Grade</h2>
+      <div class="slider-row"><div class="lab"><span>Strength</span>
+        <span class="val" id="strength-val">100</span></div>
+        <input type="range" id="strength" min="0" max="100" value="100"></div>
+      <div class="switch-row"><div class="txt"><b>Separate skin</b>
+        <span>Protect skin; match it separately.</span></div>
+        <label class="switch"><input type="checkbox" id="separate-skin" checked><i></i></label></div>
+      <div class="muted" id="node-count" style="margin-top:8px"></div>
+      <div id="node-list"></div>
+      <div id="node-detail"></div>
+      <details id="grade-tools"><summary>Grade tools</summary>
+        <div class="switch-row"><div class="txt"><b>Show all nodes</b>
+          <span>Off = only nodes this clip needs.</span></div>
+          <label class="switch"><input type="checkbox" id="show-all"><i></i></label></div>
+        <div class="slider-row"><div class="lab"><span>Skin protection %</span>
+          <span class="val" id="skin-val">65</span></div>
+          <input type="range" id="skin-protection" min="0" max="95" value="65"></div>
+        <label>Preview quality</label>
+        <div class="segmented" id="quality">
+          <button data-q="Fast" class="active" style="flex:1">Fast</button>
+          <button data-q="Balanced" style="flex:1">Balanced</button></div>
+        <label>Versions — save a look, flip to compare</label>
+        <div class="grid3" id="versions"></div>
+        <label>History</label>
+        <div class="grid3">
+          <button id="undo">Undo</button><button id="redo">Redo</button>
+          <button id="reset-all">Reset all</button></div>
+        <label>Node strength</label>
+        <div id="step-strength"></div>
+        <label>Viewer checks</label>
+        <div class="grid2">
+          <button id="toggle-wipe">Wipe compare</button>
+          <button id="toggle-scopes">Scopes</button></div>
+        <div id="health-box"></div>
+      </details>
+    </div>
+
+    <!-- EXPORT -->
+    <div class="panel-page" id="page-export">
+      <h2>3 · Export to DaVinci</h2>
+      <p class="muted" style="margin-top:4px" id="export-sub"></p>
+      <div class="notice info"><b style="color:var(--text)">PowerGrade
+        (recommended)</b><ol class="mini">
+        <li>Save the ZIP below and unzip it — keep the .drx + .dpx pair
+        inside its folder.</li>
+        <li>Resolve: Color page › Gallery › PowerGrade album ›
+        right-click › Import › select the .dpx. Grayed files are normal — Options › DPX, then select .dpx. Importing the whole folder also works.</li>
+        <li>Select your clip, right-click the still › Apply Grade. Double-click only shows compare wipe.</li></ol>
+        <span class="muted">Apply Grade replaces the clip's existing nodes.
+        Finishing/color shifts, if present, are partly manual in free
+        Resolve.</span></div>
+      <button class="primary big-btn" id="export-powergrade">Save PowerGrade ZIP to Downloads</button>
+      <label>Other ways</label>
+      <div class="grid2">
+        <button id="export-lut">Save .cube LUT</button>
+        <button id="export-package">Save package ZIP</button>
+        <button id="export-recipe-md">Recipe (Markdown)</button>
+        <button id="export-recipe-json">Recipe (JSON)</button>
+      </div>
+      <label>Your DaVinci Resolve version</label>
+      <input id="resolve-version" value="21.2.1">
+      <div id="resolve-warn"></div>
+      <details><summary>Manual checklist — build nodes yourself</summary>
+        <div id="checklist"></div>
+      </details>
+      <details><summary>Self-test + diagnostics</summary>
+        <p class="muted" style="margin:10px 0">After a Resolve update, save
+        the self-test ZIP, import its .dpx like above — three nodes should
+        appear. If it fails, use the LUT or checklist.</p>
+        <div class="grid2">
+          <button id="export-selftest">Save Self-test ZIP</button>
+          <button id="export-diagnostics">Diagnostics (.txt)</button>
+        </div>
+      </details>
+    </div>
+  </aside>
+ </div>
+
+ <!-- bottom bar: export always reachable -->
+ <footer id="bottombar">
+   <div id="status">Add a reference and your clip to start.</div>
+   <button id="reveal" style="display:none">Reveal in Finder</button>
+   <button id="bottom-lut" disabled>Save LUT</button>
+   <button class="primary" id="save-powergrade" disabled>Save PowerGrade ZIP</button>
+ </footer>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const token = new URLSearchParams(location.search).get("token")
+  || sessionStorage.getItem("cm-token") || "";
+if (token) sessionStorage.setItem("cm-token", token);
+history.replaceState(null, "", location.pathname);
+
+const S = {
+  step: "import", graded: false, state: null, selected: "exposure",
+  refFile: null, clipFile: null, clipKind: "still",
+  controls: null, versions: {}, undo: [], redo: [], lastSnapshot: null,
+  busy: false, testedResolve: ["21.2.1"],
+};
+function defaultControls(defaults) {
+  return { edits: {...defaults}, node_enabled: {}, strength: 100,
+    step_strength: {}, skin_protection: 65, show_all_nodes: false,
+    viewer_mode: "Final", preview_quality: "Fast" };
+}
+S.controls = defaultControls({});
+
+async function api(path, payload) {
+  const r = await fetch(path, { method: "POST",
+    headers: {"Content-Type": "application/json",
+              "X-ColorMatch-Token": token},
+    body: JSON.stringify(payload || {}) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ("Request failed (" + r.status + ")"));
+  return data;
+}
+function setStatus(html) { $("status").innerHTML = html; }
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+/* ---------- steps ---------- */
+function showStep(step) {
+  S.step = step;
+  document.querySelectorAll(".step").forEach(b =>
+    b.classList.toggle("active", b.dataset.step === step));
+  const page = step === "import" ? (S.graded ? "grade" : "waiting") : step;
+  ["waiting","grade","export"].forEach(s =>
+    $("page-" + s).classList.toggle("active", s === page));
+}
+document.querySelectorAll(".step").forEach(b =>
+  b.addEventListener("click", () => { if (!b.disabled) showStep(b.dataset.step); }));
+$("change-ref").addEventListener("click", () => { showStep("import"); $("sidebar").scrollTo({top:0,behavior:"smooth"}); $("file-ref").click(); });
+$("change-clip").addEventListener("click", () => { showStep("import"); $("sidebar").scrollTo({top:0,behavior:"smooth"}); $("file-clip").click(); });
+
+/* ---------- file picking ---------- */
+function readFile(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve({ name: file.name,
+      data_b64: String(r.result).split(",")[1] });
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+function wireDrop(dropId, inputId, onFile) {
+  const drop = $(dropId), input = $(inputId);
+  drop.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => { if (input.files[0]) onFile(input.files[0]); });
+  ["dragover","dragenter"].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave","drop"].forEach(ev => drop.addEventListener(ev, e => {
+    e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => {
+    const f = e.dataTransfer.files[0]; if (f) onFile(f); });
+}
+wireDrop("drop-ref", "file-ref", f => {
+  S.refFile = f; $("chosen-ref").textContent = f.name;
+  $("side-ref-name").textContent = f.name;
+  $("side-ref-img").innerHTML = `<img src="${URL.createObjectURL(f)}" alt="">`;
+  setStatus("Reference ready. " + (S.clipFile || S.graded
+    ? "Press <b>Grade my clip</b>." : "Now add your clip."));
+});
+wireDrop("drop-clip", "file-clip", async f => {
+  S.clipFile = f; $("chosen-clip").textContent = f.name;
+  $("side-clip-name").textContent = f.name;
+  if (S.clipKind === "video") {
+    setStatus('<span class="spin"></span> Reading video…');
+    try {
+      const data = await readFile(f);
+      const info = await api("/api/video-info", data);
+      const slider = $("frame-time");
+      slider.max = Math.max(info.duration - 0.05, 0.05);
+      slider.value = Math.min(1, slider.max);
+      $("frame-val").textContent = Number(slider.value).toFixed(1) + "s";
+      $("frame-picker").style.display = "block";
+      setStatus("Video ready — pick a frame, then <b>Grade my clip</b>.");
+    } catch (e) { setStatus('<span class="err">' + esc(e.message) + "</span>"); }
+  } else {
+    $("side-clip-img").innerHTML = `<img src="${URL.createObjectURL(f)}" alt="">`;
+    setStatus("Clip ready. Press <b>Grade my clip</b>.");
+  }
+});
+$("clip-kind").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  S.clipKind = b.dataset.kind;
+  document.querySelectorAll("#clip-kind button").forEach(x =>
+    x.classList.toggle("active", x === b));
+  $("file-clip").accept = S.clipKind === "video"
+    ? "video/mp4,video/quicktime,.mp4,.mov,.m4v" : "image/*,.tif,.tiff";
+  $("frame-picker").style.display = "none";
+  S.clipFile = null; $("chosen-clip").textContent = "";
+});
+$("frame-time").addEventListener("input", e =>
+  $("frame-val").textContent = Number(e.target.value).toFixed(1) + "s");
+$("use-exclude").addEventListener("change", e =>
+  $("exclude-fields").style.display = e.target.checked ? "block" : "none");
+
+/* ---------- import / grade ---------- */
+function settings() {
+  return {
+    make: $("make").value, model: $("model").value,
+    profile: $("profile").value,
+    auto_crop: $("auto-crop").checked,
+    already_managed: $("already-managed").checked,
+    separate_skin: $("separate-skin").checked,
+    tone_mapping_in: $("tm-in").value, tone_mapping_out: $("tm-out").value,
+    resolve_version: $("resolve-version").value,
+    exclude_rect: $("use-exclude").checked
+      ? [$("ex0").value/100, $("ex2").value/100,
+         $("ex1").value/100, $("ex3").value/100] : null,
+  };
+}
+$("grade-btn").addEventListener("click", async () => {
+  if (S.busy) return;
+  if (!S.refFile && !S.graded) return setStatus(
+    '<span class="err">Add a reference image first.</span>');
+  if (!S.clipFile && !S.graded) return setStatus(
+    '<span class="err">Add your clip first.</span>');
+  S.busy = true; $("grade-btn").disabled = true;
+  setStatus('<span class="spin"></span> Converting and measuring grade…');
+  try {
+    const payload = { settings: settings(), controls: S.controls };
+    if (S.refFile) payload.reference = await readFile(S.refFile);
+    if (S.clipFile) payload.clip = { ...(await readFile(S.clipFile)),
+      kind: S.clipKind, frame_time: Number($("frame-time").value) };
+    else if (S.graded) payload.clip = { kind: S.clipKind,
+      frame_time: Number($("frame-time").value) };
+    const state = await api("/api/import", payload);
+    S.controls = defaultControls(state.edit_defaults);
+    S.undo = []; S.redo = []; S.lastSnapshot = null; S.versions = {};
+    renderVersions(); syncGradeControls();
+    applyState(state, true);
+    S.refFile = null; S.clipFile = null;
+    $("chosen-ref").textContent = ""; $("chosen-clip").textContent = "";
+    showStep("grade");
+    setStatus("Grade ready — toggle nodes to check each step. " +
+      "Export is always at the bottom.");
+  } catch (e) {
+    setStatus('<span class="err">' + esc(e.message) + "</span>");
+  } finally { S.busy = false; $("grade-btn").disabled = false; }
+});
+
+/* ---------- state rendering (preview only swaps its image) ---------- */
+function applyState(state, fresh) {
+  S.state = state; S.graded = true;
+  $("step-grade").disabled = false; $("step-export").disabled = false;
+  document.querySelector('[data-step="import"] .n').textContent = "✓";
+  document.querySelector('[data-step="import"]').classList.add("done");
+  $("empty-state").style.display = "none";
+  $("frame").style.display = "block";
+  $("strip").style.display = "grid";
+  // Swap only the preview image — no page reload, no scroll change.
+  $("preview-img").src = state.preview;
+  $("thumb-ref").src = state.reference;
+  $("thumb-converted").src = state.converted;
+  $("wipe-img").src = state.converted;
+  $("side-ref-img").innerHTML = `<img src="${state.reference}" alt="">`;
+  $("side-clip-img").innerHTML = `<img src="${state.converted}" alt="">`;
+  $("side-ref-name").textContent = state.ref_name || "Reference";
+  $("side-clip-name").textContent = state.clip_name || "Your clip";
+  $("preview-title").textContent = !state.is_final
+    ? "Not final — CST Out is off"
+    : state.off_nodes.length
+      ? "Checking with " + state.off_nodes.join(", ") + " off"
+      : "Final Rec.709";
+  $("node-count").textContent =
+    `${state.nodes.length} nodes · ${state.export_count} active for export` +
+    (S.controls.show_all_nodes ? "" : " · neutral steps omitted");
+  $("export-sub").textContent =
+    `${state.export_count} nodes for this clip — neutral steps are left out.`;
+  $("save-powergrade").disabled = false;
+  $("bottom-lut").disabled = false;
+  $("save-powergrade").textContent =
+    `Save PowerGrade ZIP (${state.export_count} nodes)`;
+  $("export-powergrade").textContent =
+    `Save PowerGrade ZIP (${state.export_count} nodes) to Downloads`;
+  renderNodes(); renderDetail(); renderChecklist();
+  const notes = [];
+  if (state.crop_note) notes.push(state.crop_note);
+  (state.warnings || []).forEach(w => notes.push(w));
+  if (state.confidence)
+    notes.push(`<b>${esc(state.confidence.title)}.</b> ` +
+      esc(state.confidence.detail) + " " + esc(state.confidence.suggestion));
+  $("import-notes").innerHTML = notes.map(n =>
+    `<div class="notice">${n}</div>`).join("");
+  snapshot(false);
+}
+
+let updateSeq = 0;
+async function update() {
+  if (!S.graded) return;
+  const seq = ++updateSeq;
+  try {
+    const state = await api("/api/update", { controls: S.controls });
+    if (seq !== updateSeq) return;  // a newer change already won
+    applyState(state, false);
+  } catch (e) { setStatus('<span class="err">' + esc(e.message) + "</span>"); }
+}
+let debounce = null;
+function updateSoon() { clearTimeout(debounce); debounce = setTimeout(update, 160); }
+
+/* ---------- nodes ---------- */
+function renderNodes() {
+  const list = $("node-list"); list.innerHTML = "";
+  S.state.nodes.forEach(node => {
+    const row = document.createElement("div");
+    row.className = "node" + (node.key === S.selected ? " selected" : "")
+      + (node.enabled ? "" : " off");
+    row.title = `${node.name}. ${node.plain} Value: ${node.value}.`;
+    row.innerHTML = `<span class="num">${node.number}</span>
+      <span class="meta"><span class="nm">${esc(node.name)}${node.enabled ? "" : " · off"}</span>
+      <span class="vl">${esc(node.value)}</span></span>
+      <label class="switch"><input type="checkbox" ${node.enabled ? "checked" : ""}
+        aria-label="${esc(node.name)} on/off"><i></i></label>`;
+    row.addEventListener("click", e => {
+      if (e.target.closest(".switch")) return;
+      S.selected = node.key; renderNodes(); renderDetail();
+    });
+    row.querySelector("input").addEventListener("change", e => {
+      // Bypass like Resolve: row stays in place, preview updates only.
+      S.controls.node_enabled[node.key] = e.target.checked;
+      update();
+    });
+    list.appendChild(row);
+  });
+  if (!S.state.nodes.some(n => n.key === S.selected) && S.state.nodes.length)
+    S.selected = S.state.nodes[Math.min(1, S.state.nodes.length - 1)].key;
+}
+
+const SLIDERS = {
+  exposure: [["exposure","Exposure (stops)",-3,3,0.01]],
+  white_balance: [["temperature","Temperature",-1200,1200,5],
+                  ["tint","Tint",-150,150,1]],
+  contrast: [["contrast","Contrast",0.7,1.3,0.005],
+             ["pivot","Pivot",0.05,0.9,0.005],
+             ["curve_0","Curve · Blacks",-10,10,0.5],
+             ["curve_1","Curve · Shadows",-10,10,0.5],
+             ["curve_2","Curve · Mids",-10,10,0.5],
+             ["curve_3","Curve · Highlights",-10,10,0.5],
+             ["curve_4","Curve · Whites",-10,10,0.5]],
+  highlights_shadows: [["shadows","Shadows",-15,15,0.5],
+                       ["highlights","Highlights",-15,15,0.5]],
+  saturation: [["saturation","Saturation (Resolve, default 50)",20,90,1]],
+  split_toning: [["split_intensity","Split toning intensity %",0,200,5]],
+  finishing: [["nr","Noise reduction",0,100,1],["sharpen","Sharpen",0,100,1],
+              ["grain","Film grain",0,100,1],["glow","Glow",0,100,1],
+              ["halation","Halation",0,100,1],["vignette","Vignette",0,100,1]],
+};
+function renderDetail() {
+  const card = S.state.cards[S.selected];
+  const box = $("node-detail");
+  if (!card) { box.innerHTML = ""; return; }
+  const sliders = (SLIDERS[S.selected] || []).map(([key,label,min,max,step]) => `
+    <div class="slider-row"><div class="lab"><span>${label}</span>
+    <span class="val" id="val-${key}">${S.controls.edits[key]}</span></div>
+    <input type="range" data-edit="${key}" min="${min}" max="${max}"
+      step="${step}" value="${S.controls.edits[key]}"></div>`).join("");
+  const rows = card.skip
+    ? `<p class="muted">Leave at default — skip this node.</p>`
+    : `<p class="muted">In Resolve: ${esc(card.resolve_location)}</p>
+       <table class="steps-table">${card.steps.map((s,i) =>
+         `<tr><td class="n">${i+1}</td><td>${esc(s[0])}</td>
+          <td class="v">${esc(s[1])}</td></tr>`).join("")}</table>`;
+  box.innerHTML = `
+    <h3>${esc(card.heading)} ${card.partly_manual
+      ? '<span class="badge warn">Partly manual</span>' : ""}</h3>
+    ${sliders}
+    ${sliders ? '<button id="reset-node">Reset this node</button>' : ""}
+    <div style="margin-top:12px">${rows}
+    ${card.plain_line ? `<p class="muted">Done. ${esc(card.plain_line)}</p>` : ""}
+    </div>
+    <details><summary>Why these numbers?</summary>
+      <pre class="copy">${esc(card.why)}</pre></details>
+    <div class="grid2" style="margin-top:12px">
+      <button id="ba-btn">Before / after this node</button>
+      <button id="copy-btn">Copy values</button></div>
+    <div id="ba-box"></div>`;
+  box.querySelectorAll("[data-edit]").forEach(input =>
+    input.addEventListener("input", () => {
+      S.controls.edits[input.dataset.edit] = Number(input.value);
+      $("val-" + input.dataset.edit).textContent = input.value;
+      updateSoon();
+    }));
+  const reset = $("reset-node");
+  if (reset) reset.addEventListener("click", () => {
+    (SLIDERS[S.selected] || []).forEach(([key]) =>
+      S.controls.edits[key] = S.state.edit_defaults[key]);
+    renderDetail(); update();
+  });
+  $("copy-btn").addEventListener("click", async () => {
+    const text = [card.heading, "In Resolve: " + card.resolve_location,
+      ...card.steps.map(s => `${s[0]}: ${s[1]}`)].join("\n");
+    try { await navigator.clipboard.writeText(text);
+      setStatus("Copied — paste it anywhere."); }
+    catch { setStatus("Copy failed in this window."); }
+  });
+  $("ba-btn").addEventListener("click", async () => {
+    $("ba-box").innerHTML = '<p class="muted" style="margin-top:10px">Rendering…</p>';
+    try {
+      const r = await api("/api/before-after",
+        { controls: S.controls, selected: S.selected });
+      $("ba-box").innerHTML = `<div class="ba">
+        <div><img src="${r.before}"><div class="cap">Before</div></div>
+        <div><img src="${r.after}"><div class="cap">After</div></div></div>`;
+    } catch (e) { $("ba-box").innerHTML =
+      '<p class="muted">' + esc(e.message) + "</p>"; }
+  });
+}
+
+/* ---------- grade controls ---------- */
+function syncGradeControls() {
+  $("strength").value = S.controls.strength;
+  $("strength-val").textContent = S.controls.strength;
+  $("skin-protection").value = S.controls.skin_protection;
+  $("skin-val").textContent = S.controls.skin_protection;
+  $("show-all").checked = S.controls.show_all_nodes;
+  document.querySelectorAll("#viewer-modes button").forEach(b =>
+    b.classList.toggle("active", b.dataset.mode === S.controls.viewer_mode));
+  document.querySelectorAll("#quality button").forEach(b =>
+    b.classList.toggle("active", b.dataset.q === S.controls.preview_quality));
+  renderStepStrength();
+}
+$("strength").addEventListener("input", e => {
+  S.controls.strength = Number(e.target.value);
+  $("strength-val").textContent = e.target.value; updateSoon(); });
+$("skin-protection").addEventListener("input", e => {
+  S.controls.skin_protection = Number(e.target.value);
+  $("skin-val").textContent = e.target.value; updateSoon(); });
+$("show-all").addEventListener("change", e => {
+  S.controls.show_all_nodes = e.target.checked; update(); });
+$("separate-skin").addEventListener("change", () => {
+  if (S.graded)
+    setStatus("Separate skin changed — press <b>Grade my clip</b> on the left to re-measure.");
+});
+$("viewer-modes").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  S.controls.viewer_mode = b.dataset.mode; syncGradeControls(); update(); });
+$("quality").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  S.controls.preview_quality = b.dataset.q; syncGradeControls(); update(); });
+
+function renderStepStrength() {
+  const labels = S.stepLabels || {};
+  $("step-strength").innerHTML = Object.keys(labels).map(step => `
+    <div class="slider-row"><div class="lab"><span>${esc(labels[step])}</span>
+    <span class="val">${S.controls.step_strength[step] ?? 100}</span></div>
+    <input type="range" data-step="${step}" min="0" max="100"
+      value="${S.controls.step_strength[step] ?? 100}"></div>`).join("");
+  $("step-strength").querySelectorAll("[data-step]").forEach(input =>
+    input.addEventListener("input", () => {
+      S.controls.step_strength[input.dataset.step] = Number(input.value);
+      input.previousElementSibling.querySelector(".val").textContent = input.value;
+      updateSoon();
+    }));
+}
+
+/* versions + undo (in-memory only, no autosave) */
+function snapshot(push) {
+  const snap = JSON.stringify(S.controls);
+  if (push && S.lastSnapshot && snap !== S.lastSnapshot) {
+    S.undo.push(S.lastSnapshot); if (S.undo.length > 30) S.undo.shift();
+    S.redo = [];
+  }
+  S.lastSnapshot = snap;
+}
+setInterval(() => { if (S.graded) snapshot(true); }, 1200);
+function applySnapshot(snap) {
+  S.controls = JSON.parse(snap); S.lastSnapshot = snap;
+  syncGradeControls(); update();
+}
+$("undo").addEventListener("click", () => {
+  if (!S.undo.length) return;
+  S.redo.push(JSON.stringify(S.controls));
+  applySnapshot(S.undo.pop()); });
+$("redo").addEventListener("click", () => {
+  if (!S.redo.length) return;
+  S.undo.push(JSON.stringify(S.controls));
+  applySnapshot(S.redo.pop()); });
+$("reset-all").addEventListener("click", () => {
+  if (!S.state) return;
+  S.controls = defaultControls(S.state.edit_defaults);
+  syncGradeControls(); update(); });
+function renderVersions() {
+  $("versions").innerHTML = ["A","B","C"].map(l => `
+    <div><div class="muted" style="text-align:center;margin-bottom:5px">
+      ${l}${S.versions[l] ? " · saved" : ""}</div>
+    <div class="grid2"><button data-save="${l}">Save</button>
+    <button data-load="${l}" ${S.versions[l] ? "" : "disabled"}>Load</button>
+    </div></div>`).join("");
+  $("versions").querySelectorAll("[data-save]").forEach(b =>
+    b.addEventListener("click", () => {
+      S.versions[b.dataset.save] = JSON.stringify(S.controls);
+      renderVersions(); }));
+  $("versions").querySelectorAll("[data-load]").forEach(b =>
+    b.addEventListener("click", () =>
+      applySnapshot(S.versions[b.dataset.load])));
+}
+$("toggle-wipe").addEventListener("click", () => {
+  const on = $("wipe-row").style.display !== "flex";
+  $("wipe-row").style.display = on ? "flex" : "none";
+  $("wipe-img").style.display = on ? "block" : "none";
+  applyWipe();
+});
+function applyWipe() {
+  const v = Number($("wipe").value);
+  $("wipe-img").style.clipPath = `inset(0 ${100 - v}% 0 0)`;
+}
+$("wipe").addEventListener("input", applyWipe);
+$("toggle-scopes").addEventListener("click", async () => {
+  const box = $("scopes");
+  if (box.style.display === "grid") { box.style.display = "none"; return; }
+  box.style.display = "grid";
+  box.innerHTML = '<p class="muted">Rendering scopes…</p>';
+  try {
+    const r = await api("/api/scopes", { controls: S.controls });
+    box.innerHTML = ["vectorscope","waveform","histogram"]
+      .map(k => `<img src="${r[k]}" alt="${k}">`).join("");
+    const h = await api("/api/health-check", { controls: S.controls });
+    $("health-box").innerHTML = "<label>Grade health</label>" + h.items.map(i =>
+      `<div class="notice ${i.level === "ok" ? "info" : ""}">
+       <b>${esc(i.level.toUpperCase())} — ${esc(i.title)}.</b>
+       ${esc(i.detail)}${i.level !== "ok" && i.action
+         ? "<br>Do this: " + esc(i.action) : ""}</div>`).join("");
+  } catch (e) { box.innerHTML = '<p class="muted">' + esc(e.message) + "</p>"; }
+});
+
+/* ---------- export ---------- */
+async function doExport(kind, btn) {
+  if (btn.disabled) return;
+  const label = btn.textContent;
+  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Saving…';
+  try {
+    const r = await api("/api/export", { kind, controls: S.controls });
+    setStatus((r.already_saved ? "Already saved: " : "Saved: ")
+      + "<b>" + esc(r.filename) + "</b> in Downloads.");
+    const reveal = $("reveal");
+    reveal.style.display = "inline-flex";
+    reveal.onclick = () => api("/api/reveal", { path: r.path })
+      .catch(e => setStatus('<span class="err">' + esc(e.message) + "</span>"));
+  } catch (e) {
+    setStatus('<span class="err">' + esc(e.message) + "</span>");
+  } finally { btn.disabled = false; btn.textContent = label; }
+}
+$("save-powergrade").addEventListener("click", e => doExport("powergrade", e.currentTarget));
+$("export-powergrade").addEventListener("click", e => doExport("powergrade", e.currentTarget));
+$("bottom-lut").addEventListener("click", e => doExport("lut", e.currentTarget));
+$("export-lut").addEventListener("click", e => doExport("lut", e.currentTarget));
+$("export-package").addEventListener("click", e => doExport("package", e.currentTarget));
+$("export-recipe-md").addEventListener("click", e => doExport("recipe_md", e.currentTarget));
+$("export-recipe-json").addEventListener("click", e => doExport("recipe_json", e.currentTarget));
+$("export-selftest").addEventListener("click", e => doExport("selftest", e.currentTarget));
+$("export-diagnostics").addEventListener("click", e => doExport("diagnostics", e.currentTarget));
+$("resolve-version").addEventListener("input", e => {
+  const v = e.target.value.trim();
+  $("resolve-warn").innerHTML = v && !S.testedResolve.includes(v)
+    ? `<div class="notice">PowerGrade is untested in Resolve ${esc(v)}
+       (tested: ${S.testedResolve.join(", ")}). Run the Self-test first;
+       LUT and checklist always work.</div>` : "";
+});
+function renderChecklist() {
+  const box = $("checklist");
+  box.innerHTML = S.state.nodes.filter(n => n.exported).map(node => {
+    const card = S.state.cards[node.key];
+    return `<div class="check-item"><input type="checkbox" id="done-${node.key}">
+      <div class="t"><b style="color:var(--text)">${esc(card.heading)}</b>
+      <div class="muted">In Resolve: ${esc(card.resolve_location)}</div>
+      ${card.skip ? '<div class="muted">Leave at default.</div>'
+        : `<table class="steps-table">${card.steps.map((s,i) =>
+            `<tr><td class="n">${i+1}</td><td>${esc(s[0])}</td>
+             <td class="v">${esc(s[1])}</td></tr>`).join("")}</table>`}
+      </div></div>`;
+  }).join("");
+  box.querySelectorAll("input[type=checkbox]").forEach(cb =>
+    cb.addEventListener("change", () =>
+      cb.closest(".check-item").classList.toggle("done", cb.checked)));
+}
+
+/* ---------- bootstrap ---------- */
+(async () => {
+  try {
+    const r = await fetch("/api/bootstrap",
+      { headers: {"X-ColorMatch-Token": token} });
+    const data = await r.json();
+    S.testedResolve = data.tested_resolve || S.testedResolve;
+    S.stepLabels = data.step_labels || {};
+    const sel = $("profile");
+    sel.innerHTML = data.profiles.map(p =>
+      `<option value="${p.key}">${esc(p.label)}</option>`).join("");
+    const last = data.last || {};
+    sel.value = last.profile || data.default_profile;
+    if (last.make) $("make").value = last.make;
+    if (last.model) $("model").value = last.model;
+    if (last.resolve_version) $("resolve-version").value = last.resolve_version;
+    const syncBadge = () => {
+      const p = data.profiles.find(x => x.key === sel.value);
+      const badge = $("calib-badge");
+      badge.textContent = p ? p.calibration : "";
+      badge.className = "badge " + (p && p.calibration === "Calibrated" ? "ok" : "warn");
+    };
+    sel.addEventListener("change", syncBadge); syncBadge();
+    renderVersions(); renderStepStrength();
+  } catch (e) {
+    setStatus('<span class="err">Engine did not answer. Quit and reopen ColorMatch.</span>');
+  }
+})();
+</script>
+</body></html>

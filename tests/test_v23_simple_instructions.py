@@ -23,10 +23,12 @@ def _recipe(params):
 
 
 def test_node03_simple_rows():
-    card = _recipe(Params(wb_delta_ab=[11.2, 7.4])).cards[2]
+    card = _recipe(Params(wb_delta_ab=[11.2, 7.4],
+                          wb_gains=[1.10, 0.87, 0.91])).cards[2]
     assert card.heading == "Node 03 — White Balance"
     assert card.resolve_location == "Color Wheels > Primaries"
-    assert card.steps == [("Temperature", "+133"), ("Tint", "+67")]
+    assert [k for k, _ in card.steps] == ["Gain R", "Gain G", "Gain B"]
+    assert float(card.steps[0][1]) > 1.0 > float(card.steps[1][1])
     assert card.plain_line == "Makes the image warmer."
     assert not card.skip
 
@@ -48,12 +50,14 @@ def test_neutral_nodes_skip_and_cst_rows():
 
 
 def test_markdown_simple_with_why_collapsed():
-    md = _recipe(Params(wb_delta_ab=[11.2, 7.4])).to_markdown()
+    md = _recipe(Params(wb_delta_ab=[11.2, 7.4],
+                        wb_gains=[1.10, 0.87, 0.91])).to_markdown()
     # Adaptive: only CST In + White Balance + CST Out for this grade.
     assert "## Node 02 — White Balance" in md
     assert "In Resolve: **Color Wheels > Primaries**" in md
-    assert "1. **Temperature:** +133" in md
-    assert "2. **Tint:** +67" in md
+    assert "1. **Gain R:**" in md
+    assert "2. **Gain G:**" in md
+    assert "3. **Gain B:**" in md
     assert "Done. Makes the image warmer." in md
     assert "Leave at default — skip this node." not in md
     # Lab detail exists only inside the collapsed why block.
@@ -61,7 +65,7 @@ def test_markdown_simple_with_why_collapsed():
 
 
 def test_app_simple_detail_panel():
-    assert 'APP_VERSION = "2.9"' in APP
+    assert 'APP_VERSION = "2.10.5"' in APP
     assert "Why these numbers?" in APP
     assert "Type this in Resolve" not in APP
     assert "_render_card_simple" in APP

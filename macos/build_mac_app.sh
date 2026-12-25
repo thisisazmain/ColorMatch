@@ -125,6 +125,15 @@ if ! find dist/ColorMatch.app -path "*numpy/_core*" \
 fi
 echo "Bundle check OK: NumPy core present inside the app."
 
+# Smoke check: the desktop frontend must be inside the bundle, or the
+# Mac app window has no UI to load.
+if ! find dist/ColorMatch.app -path "*desktop/index.html" | grep -q .; then
+  echo "ERROR: desktop frontend (desktop/index.html) is missing inside ColorMatch.app."
+  echo "Do not install this build. Send this message back."
+  exit 1
+fi
+echo "Bundle check OK: desktop frontend present inside the app."
+
 # Smoke check: the font-cache seed must be inside the bundle, or
 # every launch pays the >5s system-font scan again.
 if ! find dist/ColorMatch.app -name "fontlist-v*.json" | grep -q .; then
@@ -183,7 +192,7 @@ echo "     then click Open again. (One time only — macOS asks because"
 echo "     this personal build is not notarized by Apple. After that,"
 echo "     double-click works normally, and you can drag ColorMatch"
 echo "     to your Dock.)"
-echo "  4. Check the top of the window says VERSION 2.9."
+echo "  4. Check the top of the window says VERSION 2.10.5."
 echo ""
 echo "If macOS still blocks it: Apple menu > System Settings >"
 echo "Privacy & Security > scroll down > Open Anyway."

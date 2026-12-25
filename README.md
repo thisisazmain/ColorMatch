@@ -26,6 +26,11 @@ fresh; View has Reload (⌘R) and zoom.
 
 ## Use it — 3 steps
 
+The Mac app is one window, no long scroll: your sources and **Grade my clip**
+are on the left, the preview stays in the center, and adjustments/nodes are
+on the right. Toggle a node and only the preview changes, like Resolve.
+**Save PowerGrade ZIP** is always in the bottom bar.
+
 1. **Add a reference image** — a film still, screenshot, or photo with the look you want.
 2. **Add your clip** — an unedited still frame, or an MP4/MOV and pick a frame. Choose your camera profile.
 3. **Send to DaVinci** — download the PowerGrade, import it in Resolve

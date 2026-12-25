@@ -24,6 +24,7 @@ import io
 import math
 import re
 import struct
+import os
 import uuid
 import zipfile
 import zlib
@@ -33,7 +34,8 @@ import numpy as np
 from PIL import Image
 
 from . import config
-from .color import Profile
+from .color import (Profile, davinci_intermediate_decode,
+                    davinci_intermediate_encode)
 from .nodes import meaningful_node_keys, node_display_name
 from .pipeline import Params
 
@@ -62,24 +64,35 @@ Steps:
    Add PowerGrade Album if there is none).
 5. Right-click the empty stills area > Import.
 6. Go into the colormatch-grade folder and select
-   colormatch-grade.dpx. If the files are grayed out, click the
-   Options button at the bottom of the import window and choose
-   the DPX file type, then select the .dpx.
-7. The ColorMatch still appears. Right-click it > Apply Grade.
+   colormatch-grade.dpx. The .drx/.dpx files look grayed out in
+   the file window — that is normal. Click the Options button
+   at the bottom of the import window and choose the DPX file
+   type, then select the .dpx and click Import. (Importing the
+   whole colormatch-grade folder also works in Resolve 21.)
+   Do not drag loose files in — that gives "Unable to Import
+   Still ... could not be accessed".
+7. The ColorMatch still appears in PowerGrade. Select your clip
+   first, then right-click the still > Apply Grade. Double-
+   clicking the still only shows a compare wipe (raw one side,
+   graded still the other) — it does not apply the grade.
 8. The nodes are created on your clip — only the ones this clip
    needs (not always 10), numbered in order. Check the first node
    (CST In) shows your camera profile and the last node (CST Out)
    shows Rec.709 / Gamma 2.4, then trim by eye.
 
 Notes:
-- Neutral/empty grade nodes are left out entirely. If Color
-  Shifts or Finishing appear, they are empty/bypassed placeholders:
-  add hue shifts / NR / grain by hand using the recipe values.
+- Neutral/empty grade nodes are left out entirely. Color Shifts
+  has no writable hue-curve controls in this format, so its net
+  teal direction (and the skin tint) is folded into the White
+  Balance Gain wheel, Saturation, and Split Toning values --
+  close to the preview, not identical. Add exact Hue vs Hue /
+  Hue vs Sat curves by hand from the recipe if you want them.
+  Finishing is a bypassed placeholder: NR/sharpen/grain by hand.
 - Tone Mapping is left at Resolve's CST default (DaVinci).
   If you use Tone Mapping = None, set it on the CST In/Out nodes.
-- Skin protection / separate skin tint from the preview are not
-  separate nodes in the PowerGrade; use a qualifier node by hand
-  if skin needs holding back.
+- Skin protection is a qualifier effect in the preview; the
+  PowerGrade approximates it via the folded values above. Use a
+  qualifier node by hand if skin needs holding back further.
 """
 
 # Resolve CST OFX enum strings per app profile key. S-Gamut3.Cine was
@@ -310,34 +323,101 @@ def resolve_values(params: Params, calibration: dict | None = None) -> dict:
     def const(name):
         return getattr(config, name) * float(cal.get(name, 1.0))
 
-    da, db = params.wb_delta_ab
-    lift = params.black_offset * config.LIFT_PER_BLACK_POINT_UNIT
+    gains = [max(0.05, float(g)) for g in params.wb_gains]
+    # Gain-wheel RGB that reproduces the preview's linear WB gains
+    # at the scene's own DI level: the wheel multiplies DI-encoded
+    # values, so the delivered linear gain depends on level.
+    # Calibrating at DI 0.45 (v2.10.4) under-delivered badly on
+    # dark scenes (channels at DI 0.15-0.32 got ~1.16x blue for a
+    # 1.41x preview gain: teal missing, warm brown). contrast_pivot
+    # is the working median luma; channels sit below luma, hence
+    # the fraction. See config.DRX_WB_DI_REF_*.
+    di_ref = _clip(params.contrast_pivot
+                   * config.DRX_WB_DI_REF_FRACTION,
+                   config.DRX_WB_DI_REF_MIN, config.DRX_WB_DI_REF_MAX)
+    linear_ref = float(davinci_intermediate_decode(
+        np.array([di_ref]))[0])
+    wb_gain_wheel = [
+        _clip(float(davinci_intermediate_encode(
+            np.array([linear_ref * g]))[0]) / di_ref, 0.5, 1.6)
+        for g in gains]
+    # Fold Node 07 hue shifts + skin tint into proven controls.
+    # The template's Color Shifts node has NO controls and no
+    # proven hue-curve IDs exist to write (a malformed hue cage
+    # can crash Resolve), and skin protection/tint are qualifier
+    # effects. Their net teal direction is folded in here, capped:
+    # green..cyan-blue bins (4-7) shifted toward teal and/or
+    # saturated -> extra blue wheel, slight green pull-back, and
+    # a little global saturation (below). Warm-bin desaturation
+    # pulls red down a touch. Skin tint joins split Lift/Gain.
+    shifts = list(params.hue_shifts) + [0.0] * 12
+    hue_sats = list(params.hue_sat_factors) + [1.0] * 12
+    teal_shift = sum(max(0.0, shifts[i]) for i in range(4, 8)) / 4.0
+    teal_sat = sum(max(0.0, hue_sats[i] - 1.0)
+                   for i in range(4, 8)) / 4.0
+    hue_fold_b = _clip(teal_shift * config.DRX_HUE_FOLD_PER_DEGREE
+                       + teal_sat * config.DRX_HUE_FOLD_PER_SAT,
+                       0.0, config.DRX_HUE_FOLD_MAX)
+    warm_desat = sum(max(0.0, 1.0 - hue_sats[i])
+                     for i in range(0, 3)) / 3.0
+    hue_fold_r = -_clip(warm_desat * config.DRX_HUE_FOLD_PER_SAT,
+                        0.0, 0.03)
+    wb_gain_wheel = [
+        _clip(wb_gain_wheel[0] * (1.0 + hue_fold_r), 0.5, 1.6),
+        _clip(wb_gain_wheel[1] * (1.0 - 0.5 * hue_fold_b), 0.5, 1.6),
+        _clip(wb_gain_wheel[2] * (1.0 + hue_fold_b), 0.5, 1.6),
+    ]
+    skin_fold = [v * config.WORKING_TINT_SCALE
+                 * config.DRX_SKIN_TINT_FOLD
+                 for v in params.skin_tint]
+    lift = params.black_offset * config.WORKING_OFFSET_SCALE
     gain_off = ((params.white_gain - 1.0)
                 * config.GAIN_PER_WHITE_POINT_UNIT)
     return {
         "exposure_stops": _clip(params.exposure_stops, -4.0, 4.0),
-        "temperature": _clip(db * const("TEMP_UNITS_PER_LAB_UNIT"),
-                             -config.MAX_TEMP_DELTA,
-                             config.MAX_TEMP_DELTA),
-        "tint": _clip(da * const("TINT_UNITS_PER_LAB_UNIT"),
-                      -config.MAX_TINT_DELTA, config.MAX_TINT_DELTA),
+        "wb_gains": gains,
+        "wb_gain_wheel": wb_gain_wheel,
+        "temperature": _clip(
+            math.log(gains[0] / gains[2])
+            * config.TEMP_UNITS_PER_LOG_RATIO,
+            -config.MAX_RESOLVE_TEMP, config.MAX_RESOLVE_TEMP),
+        "tint": _clip(
+            -math.log(gains[1] / math.sqrt(gains[0] * gains[2]))
+            * config.TINT_UNITS_PER_LOG_RATIO,
+            -config.MAX_RESOLVE_TINT, config.MAX_RESOLVE_TINT),
         "contrast": _clip(params.contrast_slope
                           ** const("CONTRAST_EXPONENT"), 0.5, 1.6),
         "pivot": _clip(params.contrast_pivot, 0.05, 0.9),
-        "curve_offsets": list(params.curve_offsets),
+        "curve_offsets": [v * config.WORKING_OFFSET_SCALE
+                          for v in params.curve_offsets],
         "shadows": _clip(params.shadow_offset * 100.0, -100.0, 100.0),
         "highlights": _clip(params.highlight_offset * 100.0,
                             -100.0, 100.0),
         "lift": _clip(lift, -0.25, 0.25),
         "gain_offset": _clip(gain_off, -0.5, 0.5),
         # Internal saturation 1.0 = panel 50, as in the proven file
-        # (panel 63 stored as 1.26).
-        "saturation": _clip(1.0 + (params.saturation_factor - 1.0)
-                            * const("SATURATION_EXPONENT"), 0.0, 2.0),
-        "split_shadow_tint": [_clip(v, -0.2, 0.2)
-                              for v in params.split_shadow_tint],
-        "split_highlight_tint": [_clip(v, -0.5, 0.5)
-                                 for v in params.split_highlight_tint],
+        # (panel 63 stored as 1.26). Teal hue saturation that Node
+        # 07 cannot carry lifts global saturation a little (capped
+        # by the fold constants; skin is protected by the stronger
+        # WB red pull-down, not by a qualifier Resolve cannot get).
+        "saturation": _clip(
+            (1.0 + (params.saturation_factor - 1.0)
+             * const("SATURATION_EXPONENT"))
+            * (1.0 + teal_sat * config.DRX_HUE_SAT_TO_GLOBAL),
+            0.0, 2.0),
+        # Preview applies split tints scaled by WORKING_TINT_SCALE
+        # in DI space; Lift/Gain must use the same scaled amounts
+        # (full amounts were 4x too strong in Resolve). The skin
+        # tint (qualifier-only in preview) is folded in damped:
+        # half into Lift, full fold into Gain (skin sits mid/high).
+        "split_shadow_tint": [
+            _clip(v * config.WORKING_TINT_SCALE + 0.5 * s, -0.2, 0.2)
+            for v, s in zip(params.split_shadow_tint, skin_fold)],
+        "split_highlight_tint": [
+            _clip(v * config.WORKING_TINT_SCALE + s, -0.5, 0.5)
+            for v, s in zip(params.split_highlight_tint, skin_fold)],
+        "wb_di_ref": di_ref,
+        "hue_fold_blue": hue_fold_b,
     }
 
 
@@ -413,10 +493,16 @@ def _set_curve(node: list, offsets: list) -> None:
             continue
         payload = _first(entry[2], 2)[2]
         curve = _first(payload, 8)[2]
-        point_fields = _children(curve, 1)
+        # Template: anchor, one EMPTY point, then x=0/.25/.5/.75/1
+        # plus duplicated end. Writing into the empty point shifts
+        # every point and malforms the curve.
+        point_fields = [f for f in _children(curve, 1) if f[2]]
         for field, (x, y) in zip(point_fields, _curve_points(offsets)):
-            field[2] = [[2, 5, struct.pack("<f", x)],
-                        [3, 5, struct.pack("<f", y)]]
+            # Proven template point fields are 1=x, 2=y (wire 5).
+            # Writing 2/3 made Resolve reject the whole grade body
+            # and Apply Grade fell back to a single default node.
+            field[2] = [[1, 5, struct.pack("<f", x)],
+                        [2, 5, struct.pack("<f", y)]]
 
 
 def _set_exposure(node: list, stops: float) -> None:
@@ -483,9 +569,18 @@ def _build_body(params: Params, profile: Profile, clip_uuid: str,
         _first(node[2], 7)[2] = 1 if on else 0
 
     _set_exposure(nodes[1][2], values["exposure_stops"])
-    _set_float_control(nodes[2][2], _ID["temperature"],
-                       values["temperature"])
-    _set_float_control(nodes[2][2], _ID["tint"], values["tint"])
+    # White balance via exact Gain-wheel RGB (converted from the
+    # preview linear gains). Temp/Tint stay at 0 so the two do not
+    # stack; the old Temp/Tint-only mapping under-cooled strong
+    # teal grades and Resolve showed purple skin.
+    _set_float_control(nodes[2][2], _ID["temperature"], 0.0)
+    _set_float_control(nodes[2][2], _ID["tint"], 0.0)
+    split_entries = {_entry_id(e): e
+                     for e in _control_entries(nodes[7][2])}
+    for name, channel_value in zip(
+            ("gain_r", "gain_g", "gain_b"), values["wb_gain_wheel"]):
+        _add_float_control(nodes[2][2], split_entries[_ID[name]],
+                           _ID[name], channel_value)
     _set_float_control(nodes[3][2], _ID["contrast"], values["contrast"])
     _set_float_control(nodes[3][2], _ID["pivot"], values["pivot"])
     _set_curve(nodes[3][2], values["curve_offsets"])
@@ -494,8 +589,6 @@ def _build_body(params: Params, profile: Profile, clip_uuid: str,
     _set_float_control(nodes[4][2], _ID["shadows"], values["shadows"])
     # Black/white points as all-channel Lift/Gain, cloned from the
     # proven split-toning entries (same control IDs, Node 05).
-    split_entries = { _entry_id(e): e
-                      for e in _control_entries(nodes[7][2]) }
     for name, channel_value in (
             ("lift_r", values["lift"]), ("lift_g", values["lift"]),
             ("lift_b", values["lift"]),
@@ -617,8 +710,8 @@ def make_dpx(image: np.ndarray, still_uuid: str) -> bytes:
     put(36, f"{still_uuid}.dpx".encode())
     put(136, b"\x00" * 24)
     put(136, datetime.now().strftime("%Y:%m:%d:%H:%M:%S:+00").encode())
-    put(160, b"\x00" * 432)  # creator/project/copyright/reserved
-    put(160, b"ColorMatch")
+    # Keep the proven Resolve creator/metadata section untouched;
+    # zeroing it made the still differ from Resolve's own export.
     struct.pack_into(">I", header, 16, 8192 + 1920 * 1080 * 4)
     return bytes(header) + packed.astype(">u4").tobytes()
 
@@ -656,6 +749,9 @@ def build_powergrade(params: Params, profile: Profile,
     body = _build_body(params, profile, clip_uuid, node_enabled,
                        calibration, include_keys)
     created = datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+    thumb_uuid = str(uuid.uuid4())
+    gallery_path = os.path.expanduser(
+        "~/Movies/DaVinci Resolve/.gallery")
     safe_label = re.sub(r"[<>&]", "", label)[:60] or "ColorMatch Grade"
     drx = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!--DbAppVer="21.2.1.0007" DbPrjVer="17"-->
@@ -663,7 +759,7 @@ def build_powergrade(params: Params, profile: Profile,
  <FieldsBlob>{_FIELDS_BLOB.hex()}</FieldsBlob>
  <SrcHint>Timeline 1</SrcHint>
  <SrcType>1</SrcType>
- <GalleryPath>Movies/DaVinci Resolve/.gallery</GalleryPath>
+ <GalleryPath>{gallery_path}</GalleryPath>
  <Label>{safe_label}</Label>
  <RecTC>01:00:16:05</RecTC>
  <SrcTC>05:07:59:08</SrcTC>
@@ -704,7 +800,7 @@ def build_powergrade(params: Params, profile: Profile,
  </pTrackVer>
  <PrimaryCCMode>0</PrimaryCCMode>
  <Vsr>
-  <BtThumnail>
+  <BtThumnail DbId="{thumb_uuid}">
    <FieldsBlob>{_THUMB_FIELDS_BLOB.hex()}</FieldsBlob>
    <ImgWidth>576</ImgWidth>
    <ImgHeight>324</ImgHeight>
@@ -712,6 +808,8 @@ def build_powergrade(params: Params, profile: Profile,
   </BtThumnail>
  </Vsr>
  <ClipThumbnails>{_clip_thumbnails(final_image).hex()}</ClipThumbnails>
+ <TrackThumbnails/>
+ <ReelName/>
 </Gallery::GyStill>
 """
     return drx.encode("utf-8"), make_dpx(final_image, still_uuid)

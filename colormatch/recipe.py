@@ -8,13 +8,15 @@ constants in config.py; see config.py for what each constant means.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
 from . import config
 from .analysis import HUE_BIN_NAMES, Analysis
-from .color import Profile
+from .color import (Profile, davinci_intermediate_decode,
+                    davinci_intermediate_encode)
 from .nodes import NODE_KEYS, meaningful_node_keys, node_display_name
 from .pipeline import Params
 
@@ -218,11 +220,24 @@ def build_recipe(
 
     # --- 03 White Balance ------------------------------------------------
     da, db = params.wb_delta_ab
-    temp = float(np.clip(db * const("TEMP_UNITS_PER_LAB_UNIT"),
-                         -config.MAX_TEMP_DELTA, config.MAX_TEMP_DELTA))
-    tint = float(np.clip(da * const("TINT_UNITS_PER_LAB_UNIT"),
-                         -config.MAX_TINT_DELTA, config.MAX_TINT_DELTA))
-    gains = params.wb_gains
+    gains = [max(0.05, float(g)) for g in params.wb_gains]
+    # Temp/Tint from the preview gain ratios (v2.10.4): the old
+    # Lab-delta scale under-cooled strong teal grades (purple skin
+    # in Resolve). The PowerGrade writes Gain-wheel RGB instead.
+    temp = float(np.clip(
+        math.log(gains[0] / gains[2])
+        * config.TEMP_UNITS_PER_LOG_RATIO,
+        -config.MAX_RESOLVE_TEMP, config.MAX_RESOLVE_TEMP))
+    tint = float(np.clip(
+        -math.log(gains[1] / math.sqrt(gains[0] * gains[2]))
+        * config.TINT_UNITS_PER_LOG_RATIO,
+        -config.MAX_RESOLVE_TINT, config.MAX_RESOLVE_TINT))
+    # Exact PowerGrade values (v2.10.5): Gain wheel calibrated at
+    # the scene's DI level, hue-shift/skin direction folded in.
+    # Imported here to keep recipe numbers identical to the .drx.
+    from .drx import resolve_values
+    _rv = resolve_values(params, calibration)
+    gain_wheel = _rv["wb_gain_wheel"]
     cards.append(Card(
         node_label="03 White Balance",
         title="White Balance",
@@ -230,12 +245,13 @@ def build_recipe(
         clip_value=f"overall cast a* {(clip.global_cast_lab_ab or clip.midtone_lab_ab)[0]:+.1f}, b* {(clip.global_cast_lab_ab or clip.midtone_lab_ab)[1]:+.1f}",
         delta=f"a* {da:+.1f}, b* {db:+.1f}",
         instruction=(
-            f"Primaries: Temperature {temp:+.0f}, Tint {tint:+.0f} "
+            f"Primaries Gain wheel RGB: R {gain_wheel[0]:.3f}, "
+            f"G {gain_wheel[1]:.3f}, B {gain_wheel[2]:.3f} "
             f"({_direction(db, 'warmer', 'cooler')}, "
             f"{_direction(da, 'more magenta', 'more green')}). "
-            f"Equivalent Gain RGB direction: R {gains[0]:.3f}, "
-            f"G {gains[1]:.3f}, B {gains[2]:.3f}. Temperature/Tint units "
-            "are approximate — trust your eyes and the skin tones."
+            "This is what the PowerGrade writes. Equivalent "
+            f"Temperature {temp:+.0f}, Tint {tint:+.0f} instead — "
+            "do not apply both. Trust your eyes and the skin tones."
         ),
         why="White balance second. Measured on non-skin midtones when "
             "there are enough of them; when the reference's look lives in "
@@ -296,8 +312,7 @@ def build_recipe(
 
     # --- 06 Saturation ----------------------------------------------------
     sat_factor = params.saturation_factor
-    resolve_sat = config.RESOLVE_SATURATION_DEFAULT * (
-        1.0 + (sat_factor - 1.0) * const("SATURATION_EXPONENT"))
+    resolve_sat = config.RESOLVE_SATURATION_DEFAULT * _rv["saturation"]
     cards.append(Card(
         node_label="06 Saturation",
         title="Saturation",
@@ -511,12 +526,10 @@ def build_recipe(
 
     c = cards[2]
     c.resolve_location = "Color Wheels > Primaries"
-    c.skip = abs(temp) < 5 and abs(tint) < 5
-    c.steps = []
-    if abs(temp) >= 5:
-        c.steps.append(("Temperature", f"{temp:+.0f}"))
-    if abs(tint) >= 5:
-        c.steps.append(("Tint", f"{tint:+.0f}"))
+    c.skip = all(abs(g - 1.0) < 0.01 for g in gain_wheel)
+    c.steps = [("Gain R", f"{gain_wheel[0]:.3f}"),
+               ("Gain G", f"{gain_wheel[1]:.3f}"),
+               ("Gain B", f"{gain_wheel[2]:.3f}")]
     warm = "warmer" if temp > 0 else "cooler"
     mag = "more magenta" if tint > 0 else "more green"
     c.plain_line = (f"Makes the image {warm}." if abs(temp) >= abs(tint)
@@ -585,10 +598,10 @@ def build_recipe(
     c.steps = []
     if any(abs(v) > 0.004 for v in params.split_shadow_tint):
         c.steps.append(("Lift wheel — shadow tint",
-                        _rgb(params.split_shadow_tint)))
+                        _rgb(_rv["split_shadow_tint"])))
     if any(abs(v) > 0.004 for v in params.split_highlight_tint):
         c.steps.append(("Gain wheel — highlight tint",
-                        _rgb(params.split_highlight_tint)))
+                        _rgb([1.0 + v for v in _rv["split_highlight_tint"]])))
     if any(abs(v) > 0.004 for v in params.skin_tint):
         c.steps.append(("Skin only (parallel node, HSL qualifier, "
                         "Gamma/Gain)", _rgb(params.skin_tint)))

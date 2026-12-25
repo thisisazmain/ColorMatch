@@ -32,7 +32,7 @@ def _recipe(params, **kw):
 
 
 def test_modern_ui_chrome_and_cards():
-    assert 'APP_VERSION = "2.9"' in APP
+    assert 'APP_VERSION = "2.10.5"' in APP
     # Streamlit chrome hidden (Deploy/menu/footer), design system.
     assert 'header[data-testid="stHeader"]' in APP
     assert "#MainMenu,footer" in APP

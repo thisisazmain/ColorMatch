@@ -21,6 +21,7 @@ def warm_params():
     # The proven colormatch-test2 values.
     return Params(
         exposure_stops=0.85, wb_delta_ab=[67 / 6, 133 / 18],
+        wb_gains=[1.10, 0.87, 0.91],
         contrast_slope=1.19 ** (1 / 0.42), contrast_pivot=0.35,
         shadow_offset=0.18, highlight_offset=-0.12,
         saturation_factor=1.52,
@@ -56,15 +57,19 @@ def test_param_mapping_matches_proven_values():
                               PROFILES["sony_slog3_cine"], IMG)
     nodes = parse_drx_summary(drx)["nodes"]
     assert nodes[1]["controls"]["exposure_stops"] == pytest.approx(0.85)
-    assert nodes[2]["controls"][2248147221] == pytest.approx(133)
-    assert nodes[2]["controls"][2248147222] == pytest.approx(67)
+    # v2.10.4: WB via Gain-wheel RGB, Temp/Tint zero (no stacking).
+    assert nodes[2]["controls"][2248147221] == pytest.approx(0)
+    assert nodes[2]["controls"][2248147222] == pytest.approx(0)
+    assert nodes[2]["controls"][100663325] > 1.0  # Gain R up (warm)
+    assert nodes[2]["controls"][100663326] < 1.0  # Gain G down
+    assert nodes[2]["controls"][100663327] < 1.0  # Gain B down
     assert nodes[3]["controls"][2248147137] == pytest.approx(1.19)
     assert nodes[3]["controls"][2248147136] == pytest.approx(0.35)
     assert nodes[4]["controls"][2248147216] == pytest.approx(-12)
     assert nodes[4]["controls"][2248147217] == pytest.approx(18)
     assert nodes[5]["controls"][100663301] == pytest.approx(1.26)
-    assert nodes[6]["controls"][100663320] == pytest.approx(0.012)
-    assert nodes[6]["controls"][100663325] == pytest.approx(1.03)
+    assert nodes[6]["controls"][100663320] == pytest.approx(0.003)
+    assert nodes[6]["controls"][100663325] == pytest.approx(1.0075)
     assert nodes[0]["cst"]["inputColorSpace"] == "SGAMUT3CINE_COLORSPACE"
     assert nodes[0]["cst"]["inputGamma"] == "SONY_SLOG3_GAMMA"
     assert nodes[-1]["cst"]["outputColorSpace"] == "REC709_COLORSPACE"
@@ -81,7 +86,7 @@ def test_node_toggles_and_black_white_points():
     # CST always on in export; toggled-off Saturation omitted.
     assert nodes[0]["enabled"] is True
     assert not any("Saturation" in n["label"] for n in nodes)
-    assert nodes[4]["controls"][100663320] == pytest.approx(0.03)
+    assert nodes[4]["controls"][100663320] == pytest.approx(0.0175)
     assert nodes[4]["controls"][100663325] == pytest.approx(1.05)
 
 
@@ -125,12 +130,12 @@ def test_resolve_values_clamped():
     v = resolve_values(p)
     assert v["exposure_stops"] == 4.0
     assert v["saturation"] == 2.0
-    assert abs(v["temperature"]) <= 1200
+    assert abs(v["temperature"]) <= 3500
 
 
 def test_app_wires_powergrade_and_version():
     app = open("app.py", encoding="utf-8").read()
-    assert 'APP_VERSION = "2.9"' in app
+    assert 'APP_VERSION = "2.10.5"' in app
     assert "Download PowerGrade ZIP" in app
     assert "build_powergrade_zip" in app
     assert "PowerGrade + LUT" in app
@@ -162,7 +167,7 @@ def test_low_key_exposure_cap_and_bright_unaffected():
 
 def test_declutter_advanced_collapsed():
     app = open("app.py", encoding="utf-8").read()
-    assert 'st.expander("Advanced / Tools")' in app
+    assert 'st.expander("Grade tools")' in app
     assert 'st.expander("Scopes")' in app
     assert 'st.expander("Match confidence")' in app
     assert '_label("Scopes — final")' not in app

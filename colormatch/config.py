@@ -99,6 +99,50 @@ TINT_UNITS_PER_LAB_UNIT = 6.0
 MAX_TEMP_DELTA = 1200.0
 MAX_TINT_DELTA = 150.0
 
+# Resolve Temp/Tint derived from the preview WB gains (v2.10.4).
+# The old Lab-delta scale (18 temp / 6 tint per Lab unit) badly
+# under-cooled strong teal grades: gains R0.59/G1.11/B1.41 became
+# Temp -509 / Tint -46, so red skin survived, blue was added, and
+# Resolve showed purple where the preview was teal. Temp/Tint are
+# gain-balance controls (Temp range -4000..+4000, Tint -100..+100),
+# so derive them from the gain ratios the preview actually applies:
+#   temp = ln(R/B) * TEMP_UNITS_PER_LOG_RATIO
+#   tint = -ln(G/sqrt(R*B)) * TINT_UNITS_PER_LOG_RATIO
+# The DRX itself writes exact Gain-wheel RGB (see drx.py); these
+# values are the manual-recipe equivalent.
+TEMP_UNITS_PER_LOG_RATIO = 2900.0
+TINT_UNITS_PER_LOG_RATIO = 125.0
+MAX_RESOLVE_TEMP = 3500.0
+MAX_RESOLVE_TINT = 80.0
+
+# PowerGrade WB Gain-wheel calibration level (v2.10.5). The wheel
+# multiplies DI-encoded values, so the linear gain it delivers
+# depends on the channel level: calibrated at DI 0.45 (v2.10.4) it
+# delivered only ~1.16x blue (preview: 1.41x) on the user's dark
+# teal grade, whose channels sit at DI ~0.15-0.32 -- purple gone
+# but teal/green missing, warm brown instead. Calibrate at the
+# scene's own level instead: contrast_pivot is the working-space
+# median luma, and individual channels (blue in warm skin) sit
+# below luma, hence the 0.85 factor, clamped to a sane DI range.
+DRX_WB_DI_REF_FRACTION = 0.85
+DRX_WB_DI_REF_MIN = 0.26
+DRX_WB_DI_REF_MAX = 0.40
+# Node 07 hue curves have no proven control IDs in the template
+# (the node is empty; inventing hue-cage IDs risks Resolve
+# rejecting/crashing on the grade), and skin tint/protection are
+# qualifier effects with no node equivalent. v2.10.5 folds their
+# net direction into proven controls instead: green/cyan hue
+# shifts toward teal + hue saturation become a small extra blue
+# Gain-wheel boost (and slight green pull-back), teal hue
+# saturation lifts global Saturation a little, and the skin tint
+# is added (damped) into the split-toning Lift/Gain. Capped so
+# the fold can never overshoot into purple or neon.
+DRX_HUE_FOLD_PER_DEGREE = 0.004
+DRX_HUE_FOLD_PER_SAT = 0.10
+DRX_HUE_FOLD_MAX = 0.05
+DRX_HUE_SAT_TO_GLOBAL = 0.30
+DRX_SKIN_TINT_FOLD = 0.6
+
 # White balance is normally measured on non-skin midtones. But when a
 # reference is dominated by warm skin-like objects (wood, clock faces,
 # tabletops — the skin mask catches them) and the clip is mostly neutral

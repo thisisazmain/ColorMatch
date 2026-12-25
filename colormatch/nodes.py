@@ -191,6 +191,23 @@ def meaningful_node_keys(params: Params,
     return keys
 
 
+def display_node_keys(params: Params,
+                      include_all: bool = False,
+                      include_cst: bool = True) -> list[str]:
+    """Nodes shown in the UI list (v2.9.1).
+
+    Same adaptive set as the export, but a node the user toggled
+    OFF stays visible (greyed, same position) so it can be turned
+    back on — like bypassing a node in Resolve. Only neutral
+    nodes are omitted (unless include_all). Export/recipe/
+    PowerGrade keep using meaningful_node_keys, which omits
+    disabled nodes and renumbers.
+    """
+    return meaningful_node_keys(params, node_enabled=None,
+                                include_all=include_all,
+                                include_cst=include_cst)
+
+
 def node_display_name(key: str) -> str:
     """Short clear label without the fixed number, e.g. 'Exposure'."""
     label = dict((k, lbl) for k, lbl, _ in NODE_DEFS)[key]
